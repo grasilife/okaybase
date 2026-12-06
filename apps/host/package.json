@@ -1,0 +1,36 @@
+{
+  "name": "@okaybase/host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": ".vite/build/main.cjs",
+  "scripts": {
+    "build:ui": "vite build",
+    "build:electron": "node scripts/build-electron.mjs",
+    "build": "pnpm build:ui && pnpm build:electron",
+    "start": "electron .",
+    "smoke": "OKAYBASE_SMOKE=1 OKAYBASE_AUTO_APPROVE=1 electron .",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.15",
+    "@okaybase/protocol": "workspace:*",
+    "@okaybase/runtime-core": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@electron-forge/cli": "^8.0.1",
+    "@electron-forge/maker-dmg": "^8.0.1",
+    "@electron-forge/maker-zip": "^8.0.1",
+    "@electron-forge/maker-squirrel": "^8.0.1",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "electron": "^45.2.3",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "okaybase",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "scripts": {
+    "build": "pnpm --filter @okaybase/protocol build && pnpm --filter @okaybase/runtime-core build && pnpm --filter @okaybase/sdk build && pnpm --filter @okaybase/vite-plugin build && pnpm --filter @okaybase/cli build && pnpm --filter @okaybase/demo-app build && pnpm --filter @okaybase/host build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "vitest run",
+    "test:e2e": "vitest run tests/e2e",
+    "smoke": "pnpm --filter @okaybase/host smoke"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.3",
+    "esbuild": "^0.25.4",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}

@@ -1,0 +1,640 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { Readable } from 'node:stream'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  protocol,
+  safeStorage,
+  session,
+  utilityProcess,
+  type UtilityProcess,
+} from 'electron'
+
+// Must register custom schemes before app ready
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'okayapp',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+  {
+    scheme: 'okayapp-media',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+    },
+  },
+])
+
+const isSmoke = process.env.OKAYBASE_SMOKE === '1'
+const autoApprove = process.env.OKAYBASE_AUTO_APPROVE === '1' || isSmoke
+const cloudUrl = process.env.OKAYBASE_CLOUD_URL ?? 'http://127.0.0.1:4100'
+const rootDir = isSmoke
+  ? fs.mkdtempSync(path.join(os.tmpdir(), 'okaybase-smoke-root-'))
+  : process.env.OKAYBASE_ROOT_DIR ?? path.join(app.getPath('userData'), 'okaybase-runtime')
+
+fs.mkdirSync(rootDir, { recursive: true })
+
+const MIME_MAP: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+}
+
+function getMime(filePath: string): string {
+  return MIME_MAP[path.extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+}
+
+// Encrypted secret storage in Main Process (Electron safeStorage with atomic JSON fallback)
+const secretsPath = path.join(rootDir, 'state', 'secrets.json')
+fs.mkdirSync(path.dirname(secretsPath), { recursive: true })
+
+function readSecretMap(): Record<string, { encrypted: boolean; value: string }> {
+  if (!fs.existsSync(secretsPath)) return {}
+  try {
+    return JSON.parse(fs.readFileSync(secretsPath, 'utf8')) as Record<
+      string,
+      { encrypted: boolean; value: string }
+    >
+  } catch {
+    return {}
+  }
+}
+
+function writeSecretMap(map: Record<string, { encrypted: boolean; value: string }>): void {
+  const tmp = `${secretsPath}.tmp-${randomUUID()}`
+  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8')
+  fs.renameSync(tmp, secretsPath)
+}
+
+function secretGet(key: string): string | null {
+  const map = readSecretMap()
+  const entry = map[key]
+  if (!entry) return null
+  if (entry.encrypted && !isSmoke && safeStorage.isEncryptionAvailable()) {
+    return safeStorage.decryptString(Buffer.from(entry.value, 'base64'))
+  }
+  return entry.value
+}
+
+function secretSet(key: string, value: string): void {
+  const map = readSecretMap()
+  if (!isSmoke && safeStorage.isEncryptionAvailable()) {
+    map[key] = {
+      encrypted: true,
+      value: safeStorage.encryptString(value).toString('base64'),
+    }
+  } else {
+    map[key] = { encrypted: false, value }
+  }
+  writeSecretMap(map)
+}
+
+function secretDelete(key: string): void {
+  const map = readSecretMap()
+  delete map[key]
+  writeSecretMap(map)
+}
+
+let worker: UtilityProcess | null = null
+let workerReadyPromise: Promise<void> | null = null
+const pendingWorkerCalls = new Map<
+  string,
+  {
+    resolve: (v: unknown) => void
+    reject: (e: Error) => void
+    onEvent?: (eventType: string, payload: unknown) => void
+  }
+>()
+const webContentsToAppId = new Map<number, string>()
+const appWindows = new Map<string, BrowserWindow>()
+let shellWindow: BrowserWindow | null = null
+let currentAuthUser: { id: string; email: string; name?: string } | null = null
+
+function startRuntimeWorker(): Promise<void> {
+  if (workerReadyPromise) return workerReadyPromise
+  const workerScript = path.join(__dirname, 'runtime-worker.mjs')
+  workerReadyPromise = new Promise((resolveReady, rejectReady) => {
+    worker = utilityProcess.fork(workerScript, [], {
+      env: {
+        ...process.env,
+        OKAYBASE_ROOT_DIR: rootDir,
+        OKAYBASE_CLOUD_URL: cloudUrl,
+        ...(isSmoke ? { OKAYBASE_IN_MEMORY_DB: '1' } : {}),
+      },
+    })
+
+    worker.on('message', async (raw) => {
+      const msg = raw as
+        | { kind: 'ready' }
+        | { kind: 'res'; id: string; ok: boolean; result?: unknown; error?: { message?: string } }
+        | { kind: 'event'; id: string; eventType: string; payload: unknown }
+        | { kind: 'host-req'; id: string; method: string; params: Record<string, unknown> }
+
+      if (msg.kind === 'ready') {
+        resolveReady()
+        return
+      }
+
+      if (msg.kind === 'event') {
+        const pending = pendingWorkerCalls.get(msg.id)
+        pending?.onEvent?.(msg.eventType, msg.payload)
+        return
+      }
+
+      if (msg.kind === 'res') {
+        const pending = pendingWorkerCalls.get(msg.id)
+        if (!pending) return
+        pendingWorkerCalls.delete(msg.id)
+        if (msg.ok) pending.resolve(msg.result)
+        else pending.reject(new Error(msg.error?.message ?? 'Runtime error'))
+        return
+      }
+
+      if (msg.kind === 'host-req') {
+        try {
+          let result: unknown = null
+          if (msg.method === 'secret:get') {
+            result = secretGet(String(msg.params.key))
+          } else if (msg.method === 'secret:set') {
+            secretSet(String(msg.params.key), String(msg.params.value))
+            result = true
+          } else if (msg.method === 'secret:delete') {
+            secretDelete(String(msg.params.key))
+            result = true
+          } else if (msg.method === 'permission:confirm') {
+            if (autoApprove) {
+              result = true
+            } else {
+              const win = appWindows.get(String(msg.params.appId)) ?? shellWindow ?? undefined
+              const box = await dialog.showMessageBox(win!, {
+                type: 'question',
+                title: 'OkayBase Permission Request',
+                message: `Allow "${String(msg.params.appName)}" to use ${String(msg.params.permission)}?`,
+                detail: msg.params.reason ? String(msg.params.reason) : undefined,
+                buttons: ['Allow', 'Deny'],
+                defaultId: 0,
+                cancelId: 1,
+              })
+              result = box.response === 0
+            }
+          }
+          worker?.postMessage({ kind: 'host-res', id: msg.id, ok: true, result })
+        } catch (err) {
+          worker?.postMessage({
+            kind: 'host-res',
+            id: msg.id,
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
+    })
+
+    worker.on('exit', (code) => {
+      for (const pending of pendingWorkerCalls.values()) {
+        pending.reject(new Error(`runtime-worker exited (${code})`))
+      }
+      pendingWorkerCalls.clear()
+      if (code !== 0) {
+        rejectReady(new Error(`runtime-worker exited with code ${code}`))
+      }
+    })
+  })
+  return workerReadyPromise
+}
+
+async function callWorker(
+  method: string,
+  params: Record<string, unknown> = {},
+  onEvent?: (eventType: string, payload: unknown) => void,
+): Promise<unknown> {
+  await startRuntimeWorker()
+  const id = randomUUID()
+  return new Promise((resolve, reject) => {
+    pendingWorkerCalls.set(id, { resolve, reject, onEvent })
+    worker!.postMessage({ kind: 'req', id, method, params })
+  })
+}
+
+function registerProtocols(): void {
+  const handleAppProtocol = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    const appId = url.hostname
+    let relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+    if (!relPath) relPath = 'ui/index.html'
+    const normalized = path.posix.normalize(relPath)
+    if (normalized.startsWith('..') || path.isAbsolute(normalized)) {
+      return new Response('Forbidden', { status: 403 })
+    }
+
+    try {
+      const pkg = (await callWorker('packages.getActive', { appId })) as { installDir: string }
+      const target = path.join(pkg.installDir, ...normalized.split('/'))
+      if (!target.startsWith(pkg.installDir) || !fs.existsSync(target)) {
+        return new Response('Not Found', { status: 404 })
+      }
+      const data = fs.readFileSync(target)
+      return new Response(new Uint8Array(data), {
+        status: 200,
+        headers: { 'content-type': getMime(target) },
+      })
+    } catch (err) {
+      return new Response(err instanceof Error ? err.message : 'Not Found', { status: 404 })
+    }
+  }
+
+  const handleMediaProtocol = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url)
+    const appId = url.hostname
+    const targetPath = url.searchParams.get('path')
+    if (!targetPath) return new Response('Missing path', { status: 400 })
+    try {
+      const { resolvedPath } = (await callWorker('permissions.resolveWorkspacePath', {
+        appId,
+        targetPath,
+      })) as { resolvedPath: string }
+      if (!fs.existsSync(resolvedPath)) return new Response('Not Found', { status: 404 })
+
+      const stat = fs.statSync(resolvedPath)
+      const rangeHeader = req.headers.get('range')
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/)
+        if (match) {
+          const start = Number(match[1])
+          const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1
+          const stream = fs.createReadStream(resolvedPath, { start, end })
+          return new Response(Readable.toWeb(stream) as ReadableStream, {
+            status: 206,
+            headers: {
+              'content-type': getMime(resolvedPath),
+              'content-range': `bytes ${start}-${end}/${stat.size}`,
+              'content-length': String(end - start + 1),
+              'accept-ranges': 'bytes',
+            },
+          })
+        }
+      }
+
+      const stream = fs.createReadStream(resolvedPath)
+      return new Response(Readable.toWeb(stream) as ReadableStream, {
+        status: 200,
+        headers: {
+          'content-type': getMime(resolvedPath),
+          'content-length': String(stat.size),
+          'accept-ranges': 'bytes',
+        },
+      })
+    } catch (err) {
+      return new Response(err instanceof Error ? err.message : 'Forbidden', { status: 403 })
+    }
+  }
+
+  protocol.handle('okayapp', handleAppProtocol)
+  protocol.handle('okayapp-media', handleMediaProtocol)
+}
+
+async function launchIsolatedAppWindow(appId: string, showWindow = true): Promise<BrowserWindow> {
+  const existing = appWindows.get(appId)
+  if (existing && !existing.isDestroyed()) {
+    if (showWindow) existing.focus()
+    return existing
+  }
+
+  const pkg = (await callWorker('packages.getActive', { appId })) as {
+    installDir: string
+    manifest: { name: string; entryUi: string }
+  }
+  const activeInstallDir = pkg.installDir
+
+  const appSession = isSmoke
+    ? session.defaultSession
+    : session.fromPartition(`persist:app-${appId}`)
+  appSession.protocol.handle('okayapp', (req) => {
+    const url = new URL(req.url)
+    const reqAppId = url.hostname
+    if (reqAppId !== appId) return new Response('Cross-app access forbidden', { status: 403 })
+    let relPath = decodeURIComponent(url.pathname).replace(/^\/+/, '')
+    if (!relPath) relPath = pkg.manifest.entryUi
+    const normalized = path.posix.normalize(relPath)
+    if (normalized.startsWith('..')) return new Response('Forbidden', { status: 403 })
+    const target = path.join(activeInstallDir, ...normalized.split('/'))
+    if (!fs.existsSync(target)) return new Response('Not Found', { status: 404 })
+    const mime = getMime(target)
+    return new Response(new Uint8Array(fs.readFileSync(target)), {
+      status: 200,
+      headers: {
+        'content-type': mime,
+        ...(mime.startsWith('text/html')
+          ? {
+              'content-security-policy':
+                "default-src 'self' okayapp: okayapp-media: http://127.0.0.1:* data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'",
+            }
+          : {}),
+      },
+    })
+  })
+  if (!isSmoke) {
+    appSession.protocol.handle('okayapp-media', async (req) => {
+      const url = new URL(req.url)
+      if (url.hostname !== appId) return new Response('Cross-app media forbidden', { status: 403 })
+      const targetPath = url.searchParams.get('path')
+      if (!targetPath) return new Response('Missing path', { status: 400 })
+      const { resolvedPath } = (await callWorker('permissions.resolveWorkspacePath', {
+        appId,
+        targetPath,
+      })) as { resolvedPath: string }
+      if (!fs.existsSync(resolvedPath)) return new Response('Not Found', { status: 404 })
+      const stat = fs.statSync(resolvedPath)
+      const rangeHeader = req.headers.get('range')
+      if (rangeHeader) {
+        const match = rangeHeader.match(/bytes=(\d+)-(\d*)/)
+        if (match) {
+          const start = Number(match[1])
+          const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1
+          const stream = fs.createReadStream(resolvedPath, { start, end })
+          return new Response(Readable.toWeb(stream) as ReadableStream, {
+            status: 206,
+            headers: {
+              'content-type': getMime(resolvedPath),
+              'content-range': `bytes ${start}-${end}/${stat.size}`,
+              'content-length': String(end - start + 1),
+              'accept-ranges': 'bytes',
+            },
+          })
+        }
+      }
+      return new Response(Readable.toWeb(fs.createReadStream(resolvedPath)) as ReadableStream, {
+        status: 200,
+        headers: {
+          'content-type': getMime(resolvedPath),
+          'content-length': String(stat.size),
+          'accept-ranges': 'bytes',
+        },
+      })
+    })
+  }
+
+  const win = new BrowserWindow({
+    width: 1100,
+    height: 760,
+    show: showWindow,
+    title: `${pkg.manifest.name} — OkayBase`,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-app.cjs'),
+      ...(isSmoke ? {} : { session: appSession }),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      additionalArguments: [`--okaybase-app-id=${appId}`],
+    },
+  })
+
+  webContentsToAppId.set(win.webContents.id, appId)
+  if (!isSmoke) {
+    appWindows.set(appId, win)
+    win.on('closed', () => {
+      webContentsToAppId.delete(win.webContents.id)
+      appWindows.delete(appId)
+    })
+  }
+
+  const entry = pkg.manifest.entryUi.replace(/^\/+/, '')
+  await win.loadURL(`okayapp://${appId}/${entry}`)
+  return win
+}
+
+function registerIpc(): void {
+  ipcMain.handle('host:call', async (_ev, method: string, params: Record<string, unknown>) => {
+    return callWorker(method, params)
+  })
+
+  ipcMain.handle('host:launchApp', async (_ev, appId: string) => {
+    await launchIsolatedAppWindow(appId, true)
+    return { ok: true }
+  })
+
+  ipcMain.handle('host:pickDirectory', async () => {
+    const res = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+    return res.canceled ? null : res.filePaths[0] ?? null
+  })
+
+  ipcMain.handle('host:getConfig', async () => ({
+    rootDir,
+    cloudUrl,
+    user: currentAuthUser,
+  }))
+
+  ipcMain.handle(
+    'host:setAuthSession',
+    async (
+      _ev,
+      data: { token: string; user: { id: string; email: string; name?: string } },
+    ) => {
+      currentAuthUser = data.user
+      await callWorker('ai.setPlatformToken', { token: data.token })
+      return { ok: true }
+    },
+  )
+
+  ipcMain.handle(
+    'app:invokeLocalFn',
+    async (ev, payload: { reqId: string; fnName: string; input: unknown }) => {
+      const appId = webContentsToAppId.get(ev.sender.id)
+      if (!appId) throw new Error('Unknown app window')
+      return callWorker(
+        'localFn.invoke',
+        { appId, fnName: payload.fnName, input: payload.input },
+        (eventType, data) => {
+          if (eventType === 'progress' && !ev.sender.isDestroyed()) {
+            ev.sender.send(`app:progress:${payload.reqId}`, data)
+          }
+        },
+      )
+    },
+  )
+
+  ipcMain.handle('app:aiChatStream', async (ev, payload: { reqId: string; req: unknown }) => {
+    const appId = webContentsToAppId.get(ev.sender.id)
+    if (!appId) throw new Error('Unknown app window')
+    return callWorker('ai.chatStream', { appId, req: payload.req }, (eventType, data) => {
+      if (eventType === 'aiChunk' && !ev.sender.isDestroyed()) {
+        ev.sender.send(`app:aiChunk:${payload.reqId}`, data)
+      }
+    })
+  })
+
+  ipcMain.handle(
+    'app:sync',
+    async (
+      ev,
+      payload: {
+        op: 'upsert' | 'list' | 'remove' | 'pull' | 'push'
+        table?: string
+        recordId?: string
+        data?: Record<string, unknown>
+      },
+    ) => {
+      const appId = webContentsToAppId.get(ev.sender.id)
+      if (!appId) throw new Error('Unknown app window')
+      return callWorker(`sync.${payload.op}`, {
+        appId,
+        table: payload.table,
+        recordId: payload.recordId,
+        data: payload.data,
+      })
+    },
+  )
+
+  ipcMain.handle('app:getAuthState', async () => ({
+    signedIn: Boolean(secretGet('platform:token')),
+    user: currentAuthUser ?? undefined,
+    cloudUrl,
+    token: secretGet('platform:token'),
+  }))
+
+  ipcMain.handle('app:pickWorkspace', async (ev) => {
+    const appId = webContentsToAppId.get(ev.sender.id)
+    if (!appId) throw new Error('Unknown app window')
+    const res = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+    if (res.canceled || !res.filePaths[0]) return null
+    await callWorker('permissions.grantWorkspace', { appId, dirPath: res.filePaths[0] })
+    return res.filePaths[0]
+  })
+}
+
+async function createShellWindow(): Promise<void> {
+  shellWindow = new BrowserWindow({
+    width: 1200,
+    height: 820,
+    title: 'OkayBase Desktop Host',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload-shell.cjs'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+
+  const devUrl = process.env.VITE_SHELL_URL
+  if (devUrl) {
+    await shellWindow.loadURL(devUrl)
+  } else {
+    const distHtml = path.resolve(__dirname, '../../dist-shell/index.html')
+    await shellWindow.loadFile(distHtml)
+  }
+}
+
+async function runSmokeTest(): Promise<void> {
+  const failSafe = setTimeout(() => {
+    console.error('[smoke] Timed out after 25s')
+    app.exit(1)
+  }, 25_000)
+
+  let win: BrowserWindow | null = null
+  const smokeWs = fs.mkdtempSync(path.join(os.tmpdir(), 'okaybase-smoke-ws-'))
+  try {
+    const pkgDir =
+      process.env.OKAYBASE_SMOKE_PKG ??
+      path.resolve(__dirname, '../../../demo-app/dist-okpkg')
+
+    const installRes = (await callWorker('packages.installFromLocalDir', { pkgDir })) as {
+      appId: string
+      version: string
+    }
+    await callWorker('permissions.grantWorkspace', {
+      appId: installRes.appId,
+      dirPath: smokeWs,
+    })
+
+    win = await launchIsolatedAppWindow(installRes.appId, false)
+
+    const result = (await win.webContents.executeJavaScript(
+      `window.__OKAYBASE_BRIDGE__.invokeLocalFn('smokeEcho', { message: 'electron-ipc-smoke-ok' })`,
+    )) as { echoed: string; writtenTo: string; appId: string }
+
+    if (result?.echoed !== 'electron-ipc-smoke-ok') {
+      throw new Error(`Unexpected smoke result: ${JSON.stringify(result)}`)
+    }
+    const diskFile = path.join(smokeWs, 'smoke-echo.txt')
+    if (!fs.existsSync(diskFile) || fs.readFileSync(diskFile, 'utf8') !== 'electron-ipc-smoke-ok') {
+      throw new Error('Smoke file not written inside authorized workspace')
+    }
+
+    console.log(
+      `[smoke] PASS: app=${installRes.appId}@${installRes.version} echoed=${result.echoed} writtenTo=${diskFile}`,
+    )
+    clearTimeout(failSafe)
+    if (worker) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 1000)
+        worker!.once('exit', () => {
+          clearTimeout(t)
+          resolve()
+        })
+        worker!.postMessage({ kind: 'exit' })
+      })
+    }
+    try {
+      fs.rmSync(smokeWs, { recursive: true, force: true })
+    } catch {
+      // ignore temp cleanup errors on exit
+    }
+    app.exit(0)
+  } catch (err) {
+    clearTimeout(failSafe)
+    console.error('[smoke] FAIL:', err)
+    try {
+      worker?.kill()
+    } catch {
+      // ignore
+    }
+    try {
+      fs.rmSync(smokeWs, { recursive: true, force: true })
+      fs.rmSync(rootDir, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+    app.exit(1)
+  }
+}
+
+app.whenReady().then(async () => {
+  await startRuntimeWorker()
+  if (!isSmoke) {
+    registerProtocols()
+  }
+  registerIpc()
+
+  if (isSmoke) {
+    setImmediate(() => void runSmokeTest())
+  } else {
+    await createShellWindow()
+  }
+})
+
+app.on('window-all-closed', () => {
+  if (!isSmoke && process.platform !== 'darwin') {
+    app.quit()
+  }
+})

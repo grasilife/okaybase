@@ -1,0 +1,10 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+
+allowBuilds:
+  esbuild: true
+  electron: true
+  electron-winstaller: false
+  fs-xattr: false
+  macos-alias: false

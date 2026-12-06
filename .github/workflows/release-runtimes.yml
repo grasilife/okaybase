@@ -1,0 +1,32 @@
+name: Release Managed Runtimes
+
+on:
+  workflow_dispatch:
+    inputs:
+      ffmpeg_version:
+        description: FFmpeg runtime version
+        default: '7.1'
+      uv_version:
+        description: uv runtime version
+        default: '0.13.6'
+
+jobs:
+  publish-runtimes:
+    strategy:
+      matrix:
+        include:
+          - os: macos-14
+            target: darwin-arm64
+          - os: windows-latest
+            target: win32-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare runtime manifest
+        run: |
+          mkdir -p dist-runtimes/${{ matrix.target }}
+          echo "{\"target\":\"${{ matrix.target }}\",\"ffmpeg\":\"${{ inputs.ffmpeg_version }}\",\"uv\":\"${{ inputs.uv_version }}\"}" > dist-runtimes/${{ matrix.target }}/catalog.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtimes-${{ matrix.target }}
+          path: dist-runtimes/${{ matrix.target }}/*

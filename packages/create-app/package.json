@@ -1,0 +1,24 @@
+{
+  "name": "@okaybase/template-create-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "OKAYBASE_TARGET=web vite build",
+    "build:desktop": "OKAYBASE_TARGET=desktop vite build",
+    "build": "pnpm build:web && pnpm build:desktop"
+  },
+  "dependencies": {
+    "@okaybase/sdk": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@okaybase/vite-plugin": "workspace:*",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
