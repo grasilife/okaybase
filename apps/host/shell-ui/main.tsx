@@ -14,9 +14,22 @@ import {
 } from './SfIcons.js'
 import './styles.css'
 
+interface NativeAppRecord {
+  appId: string
+  name: string
+  version: string
+  bundlePath: string
+  installedAt: string
+}
+
 interface ShellBridge {
   call: (method: string, params?: Record<string, unknown>) => Promise<unknown>
-  launchApp: (appId: string) => Promise<void>
+  launchApp: (appId: string) => Promise<{ ok: boolean; mode?: string; bundlePath?: string }>
+  installApp: (appId: string) => Promise<{ version: string; bundlePath?: string | null }>
+  uninstallApp: (appId: string) => Promise<{ ok: boolean }>
+  getNativeApps: () => Promise<Record<string, NativeAppRecord>>
+  revealPath: (targetPath: string) => Promise<{ ok: boolean }>
+  installStoreToApplications: () => Promise<{ bundlePath: string }>
   pickDirectory: () => Promise<string | null>
   getConfig: () => Promise<{ rootDir: string; cloudUrl: string; user?: { id: string; email: string } }>
   getBalance: () => Promise<{ balance: number; reserved: number; available: number } | null>
@@ -82,6 +95,7 @@ function AppStoreShell() {
   const [selectedAppId, setSelectedAppId] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [installed, setInstalled] = useState<InstalledApp[]>([])
+  const [nativeApps, setNativeApps] = useState<Record<string, NativeAppRecord>>({})
   const [catalog, setCatalog] = useState<CatalogApp[]>([])
   const [busyAppId, setBusyAppId] = useState<string | null>(null)
   const [cloudUrl, setCloudUrl] = useState('http://127.0.0.1:4100')
@@ -112,15 +126,17 @@ function AppStoreShell() {
   }
 
   const refreshAll = async () => {
-    const [cfg, appsList, stats, bal] = await Promise.all([
+    const [cfg, appsList, nativeMap, stats, bal] = await Promise.all([
       window.okayHostShell.getConfig(),
       window.okayHostShell.call('packages.listInstalled') as Promise<InstalledApp[]>,
+      window.okayHostShell.getNativeApps(),
       window.okayHostShell.call('cas.stats') as Promise<typeof storageStats>,
       window.okayHostShell.getBalance(),
     ])
     setCloudUrl(cfg.cloudUrl)
     if (cfg.user) setAuthUser(cfg.user)
     setInstalled(appsList)
+    setNativeApps(nativeMap)
     setStorageStats(stats)
     setBalance(bal)
 
@@ -169,11 +185,8 @@ function AppStoreShell() {
     e?.stopPropagation()
     setBusyAppId(appId)
     try {
-      await window.okayHostShell.call('packages.installFromRegistry', {
-        appId,
-        cloudUrl,
-      })
-      showToast(`已安装 ${name}`)
+      const res = await window.okayHostShell.installApp(appId)
+      showToast(res.bundlePath ? `已安装到「应用程序」：${name}.app` : `已安装 ${name}`)
       await refreshAll()
     } catch (err) {
       showToast(`无法安装 ${name}：${err instanceof Error ? err.message : String(err)}`)
@@ -450,14 +463,22 @@ function AppStoreShell() {
                     <p className="detail-tagline">{detailApp.tagline || detailApp.description}</p>
                     <div className="detail-actions">
                       {renderStoreButton(detailApp, 'solid')}
+                      {nativeApps[detailApp.appId]?.bundlePath && (
+                        <button
+                          className="store-pill subtle"
+                          onClick={() =>
+                            void window.okayHostShell.revealPath(nativeApps[detailApp.appId]!.bundlePath)
+                          }
+                        >
+                          在访达中显示 .app
+                        </button>
+                      )}
                       {installedMap.has(detailApp.appId) && (
                         <button
                           className="store-pill danger"
                           onClick={async () => {
-                            await window.okayHostShell.call('packages.uninstall', {
-                              appId: detailApp.appId,
-                            })
-                            showToast(`已卸载 ${detailApp.name}`)
+                            await window.okayHostShell.uninstallApp(detailApp.appId)
+                            showToast(`已从本机卸载 ${detailApp.name}`)
                             await refreshAll()
                           }}
                         >
@@ -465,6 +486,11 @@ function AppStoreShell() {
                         </button>
                       )}
                     </div>
+                    {nativeApps[detailApp.appId]?.bundlePath && (
+                      <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 10 }}>
+                        已作为独立 macOS 应用安装至：{nativeApps[detailApp.appId]!.bundlePath}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -607,7 +633,11 @@ function AppStoreShell() {
                         />
                         <div className="app-row-body">
                           <div className="app-row-title">{app.name}</div>
-                          <div className="app-row-sub">{app.tagline || app.description}</div>
+                          <div className="app-row-sub">
+                            {nav === 'installed' && nativeApps[app.appId]?.bundlePath
+                              ? `已安装至 ~/Applications · ${app.tagline || app.description}`
+                              : app.tagline || app.description}
+                          </div>
                         </div>
                         {renderStoreButton(app, 'subtle')}
                       </div>
@@ -677,6 +707,25 @@ function AppStoreShell() {
               </div>
             ) : (
               <div>
+                <div className="sheet-row-box">
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>OkayBase App Store 本机应用</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                      安装到 ~/Applications，可在 Spotlight / 启动台直接打开
+                    </div>
+                  </div>
+                  <button
+                    className="store-pill subtle"
+                    onClick={async () => {
+                      const res = await window.okayHostShell.installStoreToApplications()
+                      setShowSettings(false)
+                      showToast(`商店已安装至 ${res.bundlePath}`)
+                    }}
+                  >
+                    安装到本机
+                  </button>
+                </div>
+
                 <div className="sheet-row-box">
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>本地应用缓存与环境</div>

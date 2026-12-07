@@ -9,6 +9,7 @@
     "build:electron": "node scripts/build-electron.mjs",
     "build": "pnpm build:ui && pnpm build:electron",
     "start": "electron .",
+    "install-store": "OKAYBASE_INSTALL_STORE_ONLY=1 electron .",
     "smoke": "OKAYBASE_SMOKE=1 OKAYBASE_AUTO_APPROVE=1 electron .",
     "typecheck": "tsc --noEmit"
   },

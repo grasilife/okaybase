@@ -8,6 +8,7 @@ import {
   BrowserWindow,
   dialog,
   ipcMain,
+  Menu,
   protocol,
   safeStorage,
   session,
@@ -15,6 +16,13 @@ import {
   utilityProcess,
   type UtilityProcess,
 } from 'electron'
+import {
+  getNativeInstallMap,
+  installNativeApp,
+  launchNativeApp,
+  uninstallNativeApp,
+  type StandaloneAppConfig,
+} from './native-installer.js'
 
 // Must register custom schemes before app ready
 protocol.registerSchemesAsPrivileged([
@@ -39,11 +47,33 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const isSmoke = process.env.OKAYBASE_SMOKE === '1'
+
+function loadStandaloneConfig(): StandaloneAppConfig | null {
+  if (isSmoke || !process.resourcesPath) return null
+  const cfgPath = path.join(process.resourcesPath, 'standalone-app.json')
+  if (!fs.existsSync(cfgPath)) return null
+  try {
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as StandaloneAppConfig
+  } catch {
+    return null
+  }
+}
+
+const standaloneConfig = loadStandaloneConfig()
+if (standaloneConfig?.name) {
+  app.setName(standaloneConfig.name)
+} else if (!isSmoke) {
+  app.setName('OkayBase App Store')
+}
+
 const autoApprove = process.env.OKAYBASE_AUTO_APPROVE === '1' || isSmoke
-const cloudUrl = process.env.OKAYBASE_CLOUD_URL ?? 'http://127.0.0.1:4100'
+const cloudUrl =
+  process.env.OKAYBASE_CLOUD_URL ?? standaloneConfig?.cloudUrl ?? 'http://127.0.0.1:4100'
 const rootDir = isSmoke
   ? fs.mkdtempSync(path.join(os.tmpdir(), 'okaybase-smoke-root-'))
-  : process.env.OKAYBASE_ROOT_DIR ?? path.join(app.getPath('userData'), 'okaybase-runtime')
+  : process.env.OKAYBASE_ROOT_DIR ??
+    standaloneConfig?.rootDir ??
+    path.join(app.getPath('userData'), 'okaybase-runtime')
 
 fs.mkdirSync(rootDir, { recursive: true })
 
@@ -143,6 +173,13 @@ function startRuntimeWorker(): Promise<void> {
     worker = utilityProcess.fork(workerScript, [], {
       env: {
         ...process.env,
+        PATH: [
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          path.join(os.homedir(), '.local/bin'),
+          path.join(os.homedir(), '.cargo/bin'),
+          process.env.PATH ?? '/usr/bin:/bin',
+        ].join(':'),
         OKAYBASE_ROOT_DIR: rootDir,
         OKAYBASE_CLOUD_URL: cloudUrl,
         ...(isSmoke ? { OKAYBASE_IN_MEMORY_DB: '1' } : {}),
@@ -472,8 +509,70 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('host:launchApp', async (_ev, appId: string) => {
+    const nativeApps = getNativeInstallMap(rootDir)
+    const nativeEntry = nativeApps[appId]
+    if (process.platform === 'darwin' && nativeEntry?.bundlePath && fs.existsSync(nativeEntry.bundlePath)) {
+      await launchNativeApp(nativeEntry.bundlePath)
+      return { ok: true, mode: 'native', bundlePath: nativeEntry.bundlePath }
+    }
     await launchIsolatedAppWindow(appId, true)
+    return { ok: true, mode: 'window' }
+  })
+
+  ipcMain.handle('host:installApp', async (_ev, appId: string) => {
+    const installRes = (await callWorker('packages.installFromRegistry', {
+      appId,
+      cloudUrl,
+    })) as { appId: string; version: string; totalFiles: number; downloadedBlobs: number; reusedBlobs: number }
+
+    let bundlePath: string | null = null
+    if (process.platform === 'darwin') {
+      const pkg = (await callWorker('packages.getActive', { appId })) as {
+        manifest: { name: string; version: string; accentColor?: string }
+      }
+      const res = await installNativeApp({
+        mode: 'standalone-app',
+        appId,
+        name: pkg.manifest.name,
+        version: pkg.manifest.version,
+        accentColor: pkg.manifest.accentColor,
+        rootDir,
+        cloudUrl,
+        hostBuildDir: __dirname,
+      })
+      bundlePath = res.bundlePath
+    }
+    return { ...installRes, bundlePath }
+  })
+
+  ipcMain.handle('host:uninstallApp', async (_ev, appId: string) => {
+    if (process.platform === 'darwin') {
+      uninstallNativeApp(rootDir, appId)
+    }
+    await callWorker('packages.uninstall', { appId })
     return { ok: true }
+  })
+
+  ipcMain.handle('host:getNativeApps', async () => getNativeInstallMap(rootDir))
+
+  ipcMain.handle('host:revealPath', async (_ev, targetPath: string) => {
+    if (targetPath && fs.existsSync(targetPath)) {
+      shell.showItemInFolder(targetPath)
+    }
+    return { ok: true }
+  })
+
+  ipcMain.handle('host:installStoreToApplications', async () => {
+    const res = await installNativeApp({
+      mode: 'store',
+      appId: 'okaybase-store',
+      name: 'OkayBase App Store',
+      version: '1.0.0',
+      rootDir,
+      cloudUrl,
+      hostBuildDir: __dirname,
+    })
+    return res
   })
 
   ipcMain.handle('host:pickDirectory', async () => {
@@ -800,6 +899,65 @@ async function runScreenshotCapture(outDir: string): Promise<void> {
   }
 }
 
+function setNativeAppMenu(displayName: string): void {
+  if (process.platform !== 'darwin') return
+  const menu = Menu.buildFromTemplate([
+    {
+      label: displayName,
+      submenu: [
+        { role: 'about', label: `关于 ${displayName}` },
+        { type: 'separator' },
+        { role: 'hide', label: `隐藏 ${displayName}` },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        { role: 'quit', label: `退出 ${displayName}` },
+      ],
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '拷贝' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' },
+      ],
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { role: 'close', label: '关闭窗口' },
+      ],
+    },
+  ])
+  Menu.setApplicationMenu(menu)
+}
+
+if (!isSmoke && !process.env.OKAYBASE_INSTALL_STORE_ONLY && !process.env.OKAYBASE_SCREENSHOT_DIR) {
+  const gotLock = app.requestSingleInstanceLock()
+  if (!gotLock) {
+    app.quit()
+  } else {
+    app.on('second-instance', () => {
+      if (standaloneConfig?.mode === 'standalone-app' && standaloneConfig.appId) {
+        const win = appWindows.get(standaloneConfig.appId)
+        if (win && !win.isDestroyed()) {
+          if (win.isMinimized()) win.restore()
+          win.focus()
+        }
+      } else if (shellWindow && !shellWindow.isDestroyed()) {
+        if (shellWindow.isMinimized()) shellWindow.restore()
+        shellWindow.focus()
+      }
+    })
+  }
+}
+
 app.whenReady().then(async () => {
   await startRuntimeWorker()
   if (!isSmoke) {
@@ -809,11 +967,70 @@ app.whenReady().then(async () => {
 
   if (isSmoke) {
     setImmediate(() => void runSmokeTest())
+  } else if (process.env.OKAYBASE_INSTALL_STORE_ONLY === '1') {
+    try {
+      const res = await installNativeApp({
+        mode: 'store',
+        appId: 'okaybase-store',
+        name: 'OkayBase App Store',
+        version: '1.0.0',
+        rootDir,
+        cloudUrl,
+        hostBuildDir: __dirname,
+      })
+      console.log(`[install-store] Installed ${res.bundlePath}`)
+      if (worker) worker.postMessage({ kind: 'exit' })
+      app.exit(0)
+    } catch (err) {
+      console.error('[install-store] Failed:', err)
+      if (worker) worker.postMessage({ kind: 'exit' })
+      app.exit(1)
+    }
+  } else if (process.env.OKAYBASE_INSTALL_APP_ONLY) {
+    try {
+      const targetId = process.env.OKAYBASE_INSTALL_APP_ONLY
+      await callWorker('packages.installFromRegistry', { appId: targetId, cloudUrl })
+      const pkg = (await callWorker('packages.getActive', { appId: targetId })) as {
+        manifest: { name: string; version: string; accentColor?: string }
+      }
+      const res = await installNativeApp({
+        mode: 'standalone-app',
+        appId: targetId,
+        name: pkg.manifest.name,
+        version: pkg.manifest.version,
+        accentColor: pkg.manifest.accentColor,
+        rootDir,
+        cloudUrl,
+        hostBuildDir: __dirname,
+      })
+      console.log(`[install-app] Installed ${res.bundlePath}`)
+      if (worker) worker.postMessage({ kind: 'exit' })
+      app.exit(0)
+    } catch (err) {
+      console.error('[install-app] Failed:', err)
+      if (worker) worker.postMessage({ kind: 'exit' })
+      app.exit(1)
+    }
+  } else if (standaloneConfig?.mode === 'standalone-app' && standaloneConfig.appId) {
+    setNativeAppMenu(standaloneConfig.name)
+    await launchIsolatedAppWindow(standaloneConfig.appId, true)
   } else {
+    setNativeAppMenu('OkayBase App Store')
     await createShellWindow()
     if (screenshotDir) {
       setImmediate(() => void runScreenshotCapture(screenshotDir))
     }
+  }
+})
+
+app.on('activate', () => {
+  if (isSmoke || process.env.OKAYBASE_INSTALL_STORE_ONLY === '1') return
+  if (standaloneConfig?.mode === 'standalone-app' && standaloneConfig.appId) {
+    if (!appWindows.has(standaloneConfig.appId)) {
+      void launchIsolatedAppWindow(standaloneConfig.appId, true)
+    }
+  } else if (!shellWindow || shellWindow.isDestroyed()) {
+    void createShellWindow()
   }
 })
 
