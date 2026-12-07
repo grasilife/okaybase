@@ -1325,7 +1325,7 @@ function AppStoreShell() {
                   <div>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>OkayBase App Store 本机应用</div>
                     <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
-                      安装到 ~/Applications，可在 Spotlight / 启动台直接打开
+                      安装到系统 /Applications，可在聚焦搜索与启动台直接打开
                     </div>
                   </div>
                   <button

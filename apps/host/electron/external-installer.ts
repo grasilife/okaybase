@@ -72,6 +72,36 @@ function findBundleDir(rootDir: string, depth = 0): string | null {
   return null
 }
 
+function getWritableApplicationsDir(): string {
+  try {
+    fs.accessSync('/Applications', fs.constants.W_OK)
+    return '/Applications'
+  } catch {
+    return path.join(os.homedir(), 'Applications')
+  }
+}
+
+function getExternalStatePath(rootDir: string): string {
+  return path.join(rootDir, 'state', 'external-apps.json')
+}
+
+function recordExternalInstall(rootDir: string, bundlePath: string): void {
+  const filePath = getExternalStatePath(rootDir)
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  let list: string[] = []
+  if (fs.existsSync(filePath)) {
+    try {
+      list = JSON.parse(fs.readFileSync(filePath, 'utf8')) as string[]
+    } catch {
+      list = []
+    }
+  }
+  if (!list.includes(bundlePath)) {
+    list.push(bundlePath)
+    fs.writeFileSync(filePath, JSON.stringify(list, null, 2), 'utf8')
+  }
+}
+
 export function detectExternalApps(
   items: Array<{ appId: string; macos?: ExternalPlatformSpec }>,
 ): Record<string, DetectedExternalApp> {
@@ -87,14 +117,14 @@ export function detectExternalApps(
     }
 
     if (mac.bundleName) {
+      const sysPath = path.join(systemAppsDir, mac.bundleName)
+      if (fs.existsSync(sysPath)) {
+        result[item.appId] = { installed: true, path: sysPath, kind: 'app', removable: true }
+        continue
+      }
       const userPath = path.join(userAppsDir, mac.bundleName)
       if (fs.existsSync(userPath)) {
         result[item.appId] = { installed: true, path: userPath, kind: 'app', removable: true }
-        continue
-      }
-      const sysPath = path.join(systemAppsDir, mac.bundleName)
-      if (fs.existsSync(sysPath)) {
-        result[item.appId] = { installed: true, path: sysPath, kind: 'app', removable: false }
         continue
       }
     }
@@ -225,8 +255,8 @@ export async function installExternalApp(
   const cacheFile = path.join(rootDir, 'cache', 'downloads', `${opts.appId}-${opts.version}.${ext}`)
   await downloadToCache(mac.url, cacheFile, opts.appId, onProgress)
 
-  const userAppsDir = path.join(os.homedir(), 'Applications')
-  fs.mkdirSync(userAppsDir, { recursive: true })
+  const targetAppsDir = getWritableApplicationsDir()
+  fs.mkdirSync(targetAppsDir, { recursive: true })
   const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'okaybase-ext-'))
 
   try {
@@ -264,12 +294,20 @@ export async function installExternalApp(
       throw new Error('压缩包或镜像中未找到 .app 应用')
     }
 
-    onProgress({ appId: opts.appId, phase: 'installing', percent: 94, message: '正在写入 ~/Applications…' })
+    onProgress({ appId: opts.appId, phase: 'installing', percent: 94, message: `正在写入 ${targetAppsDir}…` })
     const destName = mac.bundleName || path.basename(sourceAppDir)
-    const destApp = path.join(userAppsDir, destName)
+    const destApp = path.join(targetAppsDir, destName)
     fs.rmSync(destApp, { recursive: true, force: true })
     await execFileAsync('/usr/bin/ditto', [sourceAppDir, destApp])
     await execFileAsync('/usr/bin/xattr', ['-cr', destApp]).catch(() => {})
+
+    if (targetAppsDir === '/Applications') {
+      const legacyUserCopy = path.join(os.homedir(), 'Applications', destName)
+      if (fs.existsSync(legacyUserCopy)) {
+        fs.rmSync(legacyUserCopy, { recursive: true, force: true })
+      }
+    }
+    recordExternalInstall(rootDir, destApp)
 
     const lsregister =
       '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
@@ -301,12 +339,27 @@ export async function launchExternalApp(detected: DetectedExternalApp): Promise<
   ], { detached: true, stdio: 'ignore' }).unref()
 }
 
-export function uninstallExternalApp(detected: DetectedExternalApp): { removed: boolean } {
+export function uninstallExternalApp(
+  detected: DetectedExternalApp,
+  rootDir?: string,
+): { removed: boolean } {
   const userAppsDir = path.join(os.homedir(), 'Applications')
+  let tracked = false
+  if (rootDir && detected.path) {
+    const filePath = getExternalStatePath(rootDir)
+    if (fs.existsSync(filePath)) {
+      try {
+        const list = JSON.parse(fs.readFileSync(filePath, 'utf8')) as string[]
+        tracked = list.includes(detected.path)
+      } catch {
+        tracked = false
+      }
+    }
+  }
   if (
     detected.kind === 'app' &&
     detected.path &&
-    detected.path.startsWith(userAppsDir) &&
+    (detected.path.startsWith(userAppsDir) || tracked) &&
     fs.existsSync(detected.path)
   ) {
     fs.rmSync(detected.path, { recursive: true, force: true })

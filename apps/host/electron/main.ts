@@ -616,7 +616,7 @@ function registerIpc(): void {
   })
 
   ipcMain.handle('host:uninstallExternalApp', async (_ev, detected: DetectedExternalApp) => {
-    return uninstallExternalApp(detected)
+    return uninstallExternalApp(detected, rootDir)
   })
 
   ipcMain.handle('host:openExternalUrl', async (_ev, url: string) => {

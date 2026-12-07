@@ -56,7 +56,7 @@ export function HomePage({
                   FLAGSHIP NATIVE APP
                 </div>
                 <h2 style={{ margin: '0 0 10px', fontSize: 24 }}>
-                  点击「获取」，真实安装进 ~/Applications
+                  点击「获取」，真实安装进 /Applications
                 </h2>
                 <p style={{ margin: '0 0 18px', fontSize: 14, color: 'var(--text-secondary)', lineHeight: 1.65 }}>
                   不是浏览器套壳标签页：每个原生应用均自动封装独立图标、Info.plist、本地签名与共享

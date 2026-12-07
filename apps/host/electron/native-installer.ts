@@ -28,7 +28,12 @@ export interface NativeAppRecord {
 }
 
 export function getApplicationsDir(): string {
-  return path.join(os.homedir(), 'Applications')
+  try {
+    fs.accessSync('/Applications', fs.constants.W_OK)
+    return '/Applications'
+  } catch {
+    return path.join(os.homedir(), 'Applications')
+  }
 }
 
 export function sanitizeBundleName(name: string): string {
@@ -360,6 +365,14 @@ export async function installNativeApp(opts: {
       fs.rmSync(targetApp, { recursive: true, force: true })
     }
     fs.renameSync(stagingApp, targetApp)
+
+    // Avoid duplicate Spotlight/LaunchServices copies if previously installed in ~/Applications
+    if (appsDir === '/Applications') {
+      const legacyUserCopy = path.join(os.homedir(), 'Applications', path.basename(targetApp))
+      if (fs.existsSync(legacyUserCopy)) {
+        fs.rmSync(legacyUserCopy, { recursive: true, force: true })
+      }
+    }
 
     const lsregister =
       '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
