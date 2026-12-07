@@ -38,6 +38,12 @@ export interface HostBridge {
     token?: string | null
   }>
   pickWorkspace?: () => Promise<string | null>
+  pickMediaFile?: () => Promise<{
+    fileName: string
+    sizeBytes: number
+    mediaUrl: string
+  } | null>
+  revealInFinder?: (fileName: string) => Promise<void>
 }
 
 declare global {

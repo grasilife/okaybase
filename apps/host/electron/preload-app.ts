@@ -60,4 +60,6 @@ contextBridge.exposeInMainWorld('__OKAYBASE_BRIDGE__', {
   },
   getAuthState: () => ipcRenderer.invoke('app:getAuthState'),
   pickWorkspace: () => ipcRenderer.invoke('app:pickWorkspace'),
+  pickMediaFile: () => ipcRenderer.invoke('app:pickMediaFile'),
+  revealInFinder: (fileName: string) => ipcRenderer.invoke('app:revealInFinder', fileName),
 })

@@ -1,305 +1,384 @@
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { getHostBridge, isDesktopHost, openInDesktop } from '@okaybase/sdk'
 import {
-  createSyncClient,
-  getHostBridge,
-  isDesktopHost,
-  openInDesktop,
-} from '@okaybase/sdk'
-import { analyzeWithPython, generateAndProbeSample, smokeEcho } from './local/media.js'
+  createDemoClip,
+  deleteWorkspaceMedia,
+  listWorkspaceMedia,
+  probeMedia,
+  processMedia,
+} from './local/media.js'
 import './styles.css'
 
-const CLOUD_URL = 'http://127.0.0.1:4100'
+interface MediaItem {
+  fileName: string
+  ext: string
+  sizeBytes: number
+  isVideo: boolean
+  mediaUrl: string
+  modifiedMs: number
+}
+
+interface MediaInfo {
+  durationSec: number
+  bitrateKbps: number | null
+  audioCodec: string | null
+  sampleRate: string | null
+  channels: string | null
+  videoCodec: string | null
+  resolution: string | null
+  isVideo: boolean
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
 
 function App() {
   const desktop = isDesktopHost()
   const bridge = getHostBridge()
 
-  const [projects, setProjects] = useState<Array<{ recordId: string; data: Record<string, unknown> }>>([])
-  const [newTitle, setNewTitle] = useState('新品发布会 4K 混音工程')
-  const [frequency, setFrequency] = useState(440)
-  const [audioResult, setAudioResult] = useState<{
-    fileName: string
-    mediaUrl: string
-    sizeBytes: number
-  } | null>(null)
-  const [pyResult, setPyResult] = useState<{
-    pythonPrefix: string
-    wordCount: number
-    charCount: number
-    workspaceFiles: string[]
-  } | null>(null)
-  const [prompt, setPrompt] = useState('帮我规划一段 30 秒产品演示视频的音画节奏建议。')
-  const [aiReply, setAiReply] = useState('')
+  const [files, setFiles] = useState<MediaItem[]>([])
+  const [selectedName, setSelectedName] = useState<string | null>(null)
+  const [info, setInfo] = useState<MediaInfo | null>(null)
+  const [format, setFormat] = useState<'mp3' | 'm4a' | 'wav' | 'mp4'>('mp3')
+  const [startSec, setStartSec] = useState('0')
+  const [endSec, setEndSec] = useState('')
+  const [speed, setSpeed] = useState<number>(1)
+  const [volumeDb, setVolumeDb] = useState<number>(0)
+  const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
-  const [status, setStatus] = useState('')
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
 
-  const syncClient = React.useMemo(
-    () =>
-      createSyncClient({
-        appId: 'media-ai-studio',
-        cloudUrl: CLOUD_URL,
-        getToken: () => localStorage.getItem('okaybase_token'),
-      }),
-    [],
-  )
+  const selectedFile = files.find((f) => f.fileName === selectedName) ?? null
 
-  const refreshProjects = async () => {
-    const rows = await syncClient.list('projects')
-    setProjects(rows)
+  const refreshFiles = async (selectTarget?: string) => {
+    if (!desktop) return
+    const list = await listWorkspaceMedia({})
+    setFiles(list)
+    if (selectTarget) {
+      setSelectedName(selectTarget)
+    } else if (list.length > 0 && (!selectedName || !list.some((f) => f.fileName === selectedName))) {
+      setSelectedName(list[0]!.fileName)
+    } else if (list.length === 0) {
+      setSelectedName(null)
+    }
   }
 
   useEffect(() => {
-    void refreshProjects().catch(() => {})
+    void refreshFiles().catch(() => {})
   }, [])
 
-  const addProject = async () => {
-    if (!newTitle.trim()) return
-    const id = `proj-${Date.now()}`
-    await syncClient.upsert('projects', id, {
-      title: newTitle.trim(),
-      createdFrom: desktop ? 'desktop' : 'web',
-    })
-    setNewTitle('')
-    await refreshProjects()
-  }
-
-  const runFfmpegTool = async () => {
-    setStatus('正在调用基座托管 FFmpeg 生成音频...')
-    setProgress(5)
-    try {
-      const res = await generateAndProbeSample(
-        { fileName: `tone-${frequency}hz.wav`, frequency },
-        { onProgress: (p) => setProgress(p) },
-      )
-      setAudioResult({
-        fileName: res.fileName,
-        mediaUrl: res.mediaUrl,
-        sizeBytes: res.sizeBytes,
+  useEffect(() => {
+    if (!selectedFile || !desktop) {
+      setInfo(null)
+      return
+    }
+    setInfo(null)
+    void probeMedia({ fileName: selectedFile.fileName })
+      .then((res) => {
+        setInfo(res)
+        setStartSec('0')
+        setEndSec(res.durationSec > 0 ? String(res.durationSec) : '')
       })
-      setStatus(`FFmpeg 已生成 ${res.fileName}（${(res.sizeBytes / 1024).toFixed(1)} KB）`)
-    } catch (err) {
-      setStatus(err instanceof Error ? err.message : String(err))
-    }
+      .catch(() => {})
+  }, [selectedFile?.fileName])
+
+  const handleImport = async () => {
+    if (!bridge?.pickMediaFile) return
+    const picked = await bridge.pickMediaFile()
+    if (!picked) return
+    setStatusMsg(`已导入 ${picked.fileName}`)
+    await refreshFiles(picked.fileName)
   }
 
-  const runPythonTool = async () => {
-    setStatus('正在拉起应用隔离 uv Python 环境分析工作区...')
-    setProgress(25)
+  const handleDemoClip = async () => {
+    setBusy(true)
+    setProgress(15)
+    setStatusMsg('正在准备 5 秒示例音轨...')
     try {
-      const res = await analyzeWithPython(
-        { note: `当前同步工程数=${projects.length}；AI提示词=${prompt}` },
+      const res = await createDemoClip(
+        { fileName: '示例音轨-C大调和弦.wav' },
         { onProgress: (p) => setProgress(p) },
       )
-      setPyResult(res)
-      setStatus('Python 隔离环境分析完成')
+      setStatusMsg(`已加载 ${res.fileName}`)
+      await refreshFiles(res.fileName)
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : String(err))
+      setStatusMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+      setProgress(null)
     }
   }
 
-  const runAiChat = async () => {
-    setAiReply('')
+  const handleExport = async () => {
+    if (!selectedFile) return
+    setBusy(true)
+    setProgress(8)
+    setStatusMsg('正在导出处理后的文件...')
     try {
-      if (desktop && bridge?.aiChatStream) {
-        await bridge.aiChatStream(
-          {
-            model: 'okay/demo-llm',
-            messages: [{ role: 'user', content: prompt }],
-            stream: true,
-            maxTokens: 256,
-            temperature: 0.7,
-          },
-          (chunk) => {
-            if (chunk.deltaText) setAiReply((prev) => prev + chunk.deltaText)
-          },
-        )
-        return
-      }
-      setAiReply('请在桌面端登录账号或配置 BYOK 后使用流式 AI 助手。')
+      const parsedStart = Math.max(0, Number(startSec) || 0)
+      const parsedEnd = endSec.trim() ? Number(endSec) : null
+      const res = await processMedia(
+        {
+          sourceFile: selectedFile.fileName,
+          outputFormat: format,
+          startSec: parsedStart,
+          endSec: parsedEnd,
+          speed,
+          volumeDb,
+        },
+        { onProgress: (p) => setProgress(p) },
+      )
+      setStatusMsg(`导出完成：${res.fileName}`)
+      await refreshFiles(res.fileName)
     } catch (err) {
-      setAiReply(`调用失败：${err instanceof Error ? err.message : String(err)}`)
+      setStatusMsg(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBusy(false)
+      setProgress(null)
     }
   }
 
-  // Keep smokeEcho referenced in UI as quick workspace check
-  const runWorkspaceCheck = async () => {
-    const res = await smokeEcho({ message: `checked-at-${new Date().toISOString()}` })
-    setStatus(`工作区读写正常：${res.writtenTo}`)
+  const handleDelete = async (fileName: string) => {
+    await deleteWorkspaceMedia({ fileName })
+    setStatusMsg(`已移除 ${fileName}`)
+    await refreshFiles()
   }
 
   return (
-    <div className="studio-wrap">
-      <aside className="studio-side">
-        <div>
-          <h2 style={{ margin: 0, fontSize: 17 }}>Media AI Studio</h2>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
-            {desktop ? '🟢 桌面原生运行时' : '🌐 浏览器兼容模式'}
-          </div>
-        </div>
+    <div className="media-shell">
+      <aside className="media-sidebar">
+        <div className="traffic-drag" />
 
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <input
-            className="studio-input"
-            placeholder="新建项目名称..."
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-          />
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button className="studio-btn" style={{ flex: 1 }} onClick={() => void addProject()}>
-              + 创建并同步
-            </button>
-            <button className="studio-btn ghost" onClick={() => void refreshProjects()}>
-              刷新
-            </button>
-          </div>
-        </div>
-
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-          跨端同步项目 ({projects.length})
-        </div>
-
-        <div style={{ flex: 1, overflowY: 'auto' }}>
-          {projects.map((p) => (
-            <div key={p.recordId} className="project-item">
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{String(p.data.title ?? p.recordId)}</div>
-              <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
-                来源：{String(p.data.createdFrom ?? 'sync')}
-              </div>
-            </div>
-          ))}
-          {projects.length === 0 && (
-            <div style={{ fontSize: 12, color: '#94a3b8' }}>点击上方创建第一个跨端同步工程</div>
-          )}
-        </div>
-
-        {desktop && bridge?.pickWorkspace && (
+        <div className="side-actions">
           <button
-            className="studio-btn ghost"
-            onClick={async () => {
-              const dir = await bridge.pickWorkspace!()
-              if (dir) setStatus(`已切换工作区：${dir}`)
-            }}
+            className="btn-primary"
+            disabled={!desktop || busy}
+            onClick={() => void handleImport()}
           >
-            切换本地工作区目录
+            导入本地音视频
           </button>
-        )}
+          <button
+            className="btn-secondary"
+            data-testid="btn-demo-clip"
+            disabled={!desktop || busy}
+            onClick={() => void handleDemoClip()}
+          >
+            加载示例音轨
+          </button>
+        </div>
+
+        <div className="side-section-label">媒体文件 ({files.length})</div>
+
+        <div className="media-list">
+          {files.map((item) => (
+            <button
+              key={item.fileName}
+              className={`media-item ${item.fileName === selectedName ? 'active' : ''}`}
+              onClick={() => setSelectedName(item.fileName)}
+            >
+              <span className="ext-pill">{item.ext}</span>
+              <div className="media-item-meta">
+                <div className="media-item-name">{item.fileName}</div>
+                <div className="media-item-sub">{formatSize(item.sizeBytes)}</div>
+              </div>
+            </button>
+          ))}
+        </div>
       </aside>
 
-      <main className="studio-main">
-        {!desktop && (
-          <div
-            className="studio-card"
-            style={{ background: '#fffbeb', borderColor: '#fde68a', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-          >
-            <span style={{ fontSize: 13 }}>
-              当前为 Web 预览模式，调用本地 FFmpeg 与 Python 将一键拉起桌面端。
-            </span>
-            <button className="studio-btn" onClick={() => openInDesktop('media-ai-studio')}>
-              在 OkayBase 桌面端打开
-            </button>
-          </div>
-        )}
+      <main className="media-main">
+        <header className="main-drag">
+          <span className="main-drag-title">Media AI Studio</span>
+        </header>
 
-        {status && (
-          <div className="studio-card" style={{ padding: '10px 16px', background: '#eff6ff', borderColor: '#bfdbfe', fontSize: 13 }}>
-            {status}
-            {progress !== null && progress < 100 && (
-              <div className="progress-track">
-                <div className="progress-bar" style={{ width: `${progress}%` }} />
+        <div className="main-content">
+          <div className="workspace-max">
+            {!desktop && (
+              <div className="web-banner">
+                <span>浏览器无法直接调用本机编解码器，请在桌面端使用。</span>
+                <button className="btn-primary" onClick={() => openInDesktop('media-ai-studio')}>
+                  在桌面端打开
+                </button>
+              </div>
+            )}
+
+            {!selectedFile ? (
+              <div className="empty-stage">
+                <div className="empty-icon-circle">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+                    <path d="M9 18V5l12-2v13" strokeLinecap="round" strokeLinejoin="round" />
+                    <circle cx="6" cy="18" r="3" />
+                    <circle cx="18" cy="16" r="3" />
+                  </svg>
+                </div>
+                <h2 style={{ margin: '0 0 8px', fontSize: 18 }}>导入音视频文件开始编辑</h2>
+                <p style={{ margin: '0 0 20px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+                  支持 MP3、WAV、M4A、FLAC 与 MP4、MOV，本地离线极速转换与裁剪。
+                </p>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button className="btn-primary" disabled={!desktop} onClick={() => void handleImport()}>
+                    选择本地文件
+                  </button>
+                  <button className="btn-secondary" disabled={!desktop} onClick={() => void handleDemoClip()}>
+                    生成 5 秒示例音轨
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="file-header">
+                  <h1 className="file-title">{selectedFile.fileName}</h1>
+                  <div className="file-actions">
+                    {bridge?.revealInFinder && (
+                      <button
+                        className="btn-secondary"
+                        onClick={() => void bridge.revealInFinder!(selectedFile.fileName)}
+                      >
+                        在访达中显示
+                      </button>
+                    )}
+                    <button
+                      className="btn-secondary danger"
+                      onClick={() => void handleDelete(selectedFile.fileName)}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+
+                <div className="player-stage">
+                  <div className="spec-pills">
+                    <span className="spec-pill">{selectedFile.ext}</span>
+                    <span className="spec-pill">{formatSize(selectedFile.sizeBytes)}</span>
+                    {info?.durationSec ? <span className="spec-pill">{info.durationSec} 秒</span> : null}
+                    {info?.sampleRate ? <span className="spec-pill">{info.sampleRate}</span> : null}
+                    {info?.resolution ? <span className="spec-pill">{info.resolution}</span> : null}
+                    {info?.bitrateKbps ? <span className="spec-pill">{info.bitrateKbps} kbps</span> : null}
+                  </div>
+
+                  {selectedFile.isVideo ? (
+                    <video
+                      key={selectedFile.mediaUrl}
+                      controls
+                      src={selectedFile.mediaUrl}
+                      style={{ width: '100%', maxHeight: 280, borderRadius: 10, background: '#000' }}
+                    />
+                  ) : (
+                    <audio
+                      key={selectedFile.mediaUrl}
+                      controls
+                      src={selectedFile.mediaUrl}
+                      style={{ width: '100%' }}
+                    />
+                  )}
+                </div>
+
+                <div className="editor-panel">
+                  <h3 className="panel-heading">格式转换与剪辑</h3>
+
+                  <div className="form-grid">
+                    <div>
+                      <span className="field-label">导出格式</span>
+                      <div className="seg-group">
+                        {(['mp3', 'm4a', 'wav', 'mp4'] as const).map((fmt) => (
+                          <button
+                            key={fmt}
+                            className={`seg-btn ${format === fmt ? 'active' : ''}`}
+                            onClick={() => setFormat(fmt)}
+                          >
+                            {fmt.toUpperCase()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="field-label">播放倍速</span>
+                      <div className="seg-group">
+                        {[0.75, 1, 1.25, 1.5].map((sp) => (
+                          <button
+                            key={sp}
+                            className={`seg-btn ${speed === sp ? 'active' : ''}`}
+                            onClick={() => setSpeed(sp)}
+                          >
+                            {sp}×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="field-label">片段裁剪（秒）</span>
+                      <div className="trim-row">
+                        <input
+                          className="num-input"
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          value={startSec}
+                          onChange={(e) => setStartSec(e.target.value)}
+                        />
+                        <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>至</span>
+                        <input
+                          className="num-input"
+                          type="number"
+                          min="0"
+                          step="0.5"
+                          placeholder="末尾"
+                          value={endSec}
+                          onChange={(e) => setEndSec(e.target.value)}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <span className="field-label">
+                        音量增益：{volumeDb > 0 ? `+${volumeDb}` : volumeDb} dB
+                      </span>
+                      <input
+                        type="range"
+                        min={-6}
+                        max={6}
+                        step={1}
+                        value={volumeDb}
+                        onChange={(e) => setVolumeDb(Number(e.target.value))}
+                        style={{ width: '100%', accentColor: '#007aff', marginTop: 6 }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="export-footer">
+                    <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                      将保存为工作区新文件并保留原文件
+                    </span>
+                    <button
+                      className="btn-primary"
+                      disabled={busy}
+                      onClick={() => void handleExport()}
+                    >
+                      {busy ? '处理中…' : `导出为 ${format.toUpperCase()}`}
+                    </button>
+                  </div>
+
+                  {statusMsg && (
+                    <div className="status-bar">
+                      <div>{statusMsg}</div>
+                      {progress !== null && (
+                        <div className="progress-track">
+                          <div className="progress-fill" style={{ width: `${progress}%` }} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>
-        )}
-
-        <section className="studio-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: 16 }}>1. 本地 FFmpeg 音频工坊</h3>
-              <p style={{ margin: '4px 0 0', fontSize: 12.5, color: '#64748b' }}>
-                直接调用基座共享 FFmpeg 引擎，输出经由 <code>okayapp-media://</code> Range 流式协议播放
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <select
-                value={frequency}
-                onChange={(e) => setFrequency(Number(e.target.value))}
-                style={{ padding: '7px 10px', borderRadius: 8, border: '1px solid #cbd5e1' }}
-              >
-                <option value={440}>440 Hz (A4)</option>
-                <option value={523}>523 Hz (C5)</option>
-                <option value={659}>659 Hz (E5)</option>
-              </select>
-              <button className="studio-btn" onClick={() => void runFfmpegTool()}>
-                生成并试听音频
-              </button>
-              <button className="studio-btn ghost" onClick={() => void runWorkspaceCheck()}>
-                检查工作区
-              </button>
-            </div>
-          </div>
-
-          {audioResult && (
-            <div style={{ marginTop: 14, padding: 12, borderRadius: 10, background: '#f8fafc' }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8 }}>
-                {audioResult.fileName} · {(audioResult.sizeBytes / 1024).toFixed(1)} KB
-              </div>
-              <audio controls src={audioResult.mediaUrl} style={{ width: '100%' }} />
-            </div>
-          )}
-        </section>
-
-        <section className="studio-card">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div>
-              <h3 style={{ margin: 0, fontSize: 16 }}>2. 隔离 uv Python 分析器</h3>
-              <p style={{ margin: '4px 0 0', fontSize: 12.5, color: '#64748b' }}>
-                自动创建并缓存应用专属虚拟环境，分析当前授权目录与工程文本
-              </p>
-            </div>
-            <button className="studio-btn secondary" onClick={() => void runPythonTool()}>
-              运行 Python 分析
-            </button>
-          </div>
-
-          {pyResult && (
-            <div className="metric-row">
-              <div className="metric-tile">
-                <div style={{ fontSize: 11, color: '#64748b' }}>词数统计</div>
-                <div style={{ fontSize: 20, fontWeight: 700 }}>{pyResult.wordCount}</div>
-              </div>
-              <div className="metric-tile">
-                <div style={{ fontSize: 11, color: '#64748b' }}>工作区文件数</div>
-                <div style={{ fontSize: 20, fontWeight: 700 }}>{pyResult.workspaceFiles.length}</div>
-              </div>
-              <div className="metric-tile">
-                <div style={{ fontSize: 11, color: '#64748b' }}>隔离环境路径</div>
-                <div style={{ fontSize: 11.5, fontWeight: 600, wordBreak: 'break-all', marginTop: 4 }}>
-                  {pyResult.pythonPrefix}
-                </div>
-              </div>
-            </div>
-          )}
-        </section>
-
-        <section className="studio-card">
-          <h3 style={{ margin: '0 0 10px', fontSize: 16 }}>3. AI 创意助手（平台网关 / BYOK 流式直连）</h3>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input
-              className="studio-input"
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-            />
-            <button className="studio-btn" style={{ flexShrink: 0 }} onClick={() => void runAiChat()}>
-              发送生成
-            </button>
-          </div>
-          {aiReply && (
-            <div style={{ marginTop: 12, padding: 12, borderRadius: 10, background: '#f8fafc', fontSize: 13.5, lineHeight: 1.55 }}>
-              {aiReply}
-            </div>
-          )}
-        </section>
+        </div>
       </main>
     </div>
   )

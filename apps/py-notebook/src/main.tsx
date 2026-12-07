@@ -7,51 +7,91 @@ import {
   openInDesktop,
 } from '@okaybase/sdk'
 import { runPythonCell } from './local/runner.js'
+import './styles.css'
 
 const PRESETS = [
   {
-    title: '1. 隔离环境体检',
-    code: `import os, platform, sys
-print("Python:", sys.version.split()[0])
-print("隔离 Venv:", sys.prefix)
-print("系统架构:", platform.system(), platform.machine())
-print("当前工作区:", os.getcwd())`,
+    id: 'chart',
+    title: '数据可视化图表',
+    code: `# 生成并预览可缩放矢量柱状图 (sales_chart.svg)
+months = ["1月", "2月", "3月", "4月", "5月", "6月"]
+values = [42, 68, 84, 76, 95, 118]
+colors = ["#60A5FA", "#818CF8", "#6366F1", "#8B5CF6", "#A855F7", "#007AFF"]
+
+bars = []
+max_val = max(values)
+for i, (m, v, col) in enumerate(zip(months, values, colors)):
+    x = 46 + i * 68
+    h = int((v / max_val) * 120)
+    y = 158 - h
+    bars.append(f'<rect x="{x}" y="{y}" width="38" height="{h}" rx="6" fill="{col}" />')
+    bars.append(f'<text x="{x+19}" y="{y-8}" text-anchor="middle" font-size="11" font-weight="600" fill="#1D1D1F">{v}</text>')
+    bars.append(f'<text x="{x+19}" y="178" text-anchor="middle" font-size="11" fill="#6E6E73">{m}</text>')
+
+svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="480" height="205" viewBox="0 0 480 205">
+  <rect width="480" height="205" rx="12" fill="#FFFFFF"/>
+  <text x="24" y="28" font-size="14" font-weight="700" fill="#1D1D1F">上半年活跃增长趋势 (K)</text>
+  <line x1="24" y1="158" x2="456" y2="158" stroke="#E5E5EA" stroke-width="1"/>
+  {"".join(bars)}
+</svg>'''
+
+with open("sales_chart.svg", "w", encoding="utf-8") as f:
+    f.write(svg)
+
+print(f"峰值月份: {months[values.index(max_val)]} ({max_val}K)")
+print(f"均值: {sum(values)/len(values):.1f}K · 总计: {sum(values)}K")
+print("已生成图表文件: sales_chart.svg")`,
   },
   {
-    title: '2. 生成本地 CSV 数据报表',
-    code: `import csv, json, os
-rows = [
-    ["模块", "延迟ms", "状态"],
-    ["CAS 缓存", 4, "正常"],
-    ["FFmpeg 引擎", 38, "正常"],
-    ["PGlite 同步", 12, "正常"],
+    id: 'json',
+    title: '文本与数据整理',
+    code: `import json, statistics
+
+records = [
+    {"name": "音频转码", "latency_ms": 142, "ok": True},
+    {"name": "图表生成", "latency_ms": 88, "ok": True},
+    {"name": "批量导出", "latency_ms": 215, "ok": True},
 ]
-with open("report.csv", "w", newline="", encoding="utf-8") as f:
-    csv.writer(f).writerows(rows)
-print(json.dumps({"saved": os.path.abspath("report.csv"), "rows": len(rows) - 1}, ensure_ascii=False, indent=2))`,
+
+latencies = [r["latency_ms"] for r in records]
+summary = {
+    "tasks": len(records),
+    "avg_ms": round(statistics.mean(latencies), 1),
+    "p95_ms": max(latencies),
+    "all_ok": all(r["ok"] for r in records),
+}
+print(json.dumps(summary, ensure_ascii=False, indent=2))`,
   },
   {
-    title: '3. 扫描工作区文件大小',
+    id: 'files',
+    title: '工作区文件统计',
     code: `import os
+
 items = []
 for name in sorted(os.listdir(".")):
     p = os.path.join(".", name)
     if os.path.isfile(p):
         items.append((name, os.path.getsize(p)))
-print(f"共 {len(items)} 个文件:")
+
+print(f"当前工作区共 {len(items)} 个文件:")
 for name, size in items:
-    print(f"  - {name}: {size} bytes")`,
+    print(f"  {name:<28} {size:>8} bytes")`,
   },
 ]
 
 function App() {
   const desktop = isDesktopHost()
   const bridge = getHostBridge()
+
+  const [activePreset, setActivePreset] = useState(PRESETS[0]!.id)
   const [code, setCode] = useState(PRESETS[0]!.code)
   const [output, setOutput] = useState('')
   const [errOut, setErrOut] = useState('')
   const [meta, setMeta] = useState('')
-  const [aiExplain, setAiExplain] = useState('')
+  const [running, setRunning] = useState(false)
+  const [artifacts, setArtifacts] = useState<
+    Array<{ fileName: string; mediaUrl: string; sizeBytes: number }>
+  >([])
   const [snippets, setSnippets] = useState<Array<{ recordId: string; data: Record<string, unknown> }>>([])
 
   const syncClient = React.useMemo(
@@ -64,148 +104,189 @@ function App() {
     [],
   )
 
+  const loadSnippets = async () => {
+    const rows = await syncClient.list('snippets').catch(() => [])
+    setSnippets(rows)
+  }
+
   useEffect(() => {
-    void syncClient.list('snippets').then(setSnippets).catch(() => {})
+    void loadSnippets()
   }, [])
 
   const runCode = async () => {
+    if (!desktop || running) return
+    setRunning(true)
     setOutput('')
     setErrOut('')
-    setMeta('运行中...')
+    setMeta('运行中…')
     try {
       const res = await runPythonCell({ code })
       setOutput(res.stdout || '(无标准输出)')
       setErrOut(res.stderr)
-      setMeta(`退出码 ${res.exitCode} · 耗时 ${res.durationMs} ms`)
+      setArtifacts(res.artifacts ?? [])
+      setMeta(`耗时 ${res.durationMs} ms · 退出码 ${res.exitCode}`)
     } catch (err) {
       setErrOut(err instanceof Error ? err.message : String(err))
-      setMeta('执行失败')
+      setMeta('运行失败')
+    } finally {
+      setRunning(false)
     }
-  }
-
-  const explainWithAi = async () => {
-    setAiExplain('')
-    if (!desktop || !bridge?.aiChatStream) {
-      setAiExplain('请在 OkayBase 桌面端登录后使用 AI 代码解释。')
-      return
-    }
-    await bridge.aiChatStream(
-      {
-        model: 'okay/demo-llm',
-        messages: [
-          {
-            role: 'user',
-            content: `请用中文简明解释这段 Python 代码的用途：\n${code.slice(0, 300)}`,
-          },
-        ],
-        stream: true,
-        maxTokens: 256,
-        temperature: 0.5,
-      },
-      (chunk) => {
-        if (chunk.deltaText) setAiExplain((prev) => prev + chunk.deltaText)
-      },
-    )
   }
 
   const saveSnippet = async () => {
+    const firstLine = code
+      .split('\n')[0]
+      ?.replace(/^#\s*/, '')
+      .trim()
+      .slice(0, 18)
     await syncClient.upsert('snippets', `snip-${Date.now()}`, {
-      title: `脚本 ${new Date().toLocaleTimeString()}`,
+      title: firstLine || `脚本 ${new Date().toLocaleTimeString()}`,
       code,
     })
-    setSnippets(await syncClient.list('snippets'))
+    await loadSnippets()
+  }
+
+  const removeSnippet = async (recordId: string, e: React.MouseEvent) => {
+    e.stopPropagation()
+    await syncClient.remove('snippets', recordId)
+    await loadSnippets()
   }
 
   return (
-    <div style={{ display: 'flex', height: '100vh', fontFamily: '-apple-system, BlinkMacSystemFont, Inter, sans-serif', background: '#f5f5f7', color: '#1d1d1f' }}>
-      <aside style={{ width: 240, background: '#fff', borderRight: '1px solid rgba(0,0,0,0.08)', padding: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 17 }}>PyAgent Studio</h2>
-          <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
-            {desktop ? '🟣 隔离 uv Python 运行时' : '🌐 Web 模式'}
-          </div>
-        </div>
+    <div className="py-shell">
+      <aside className="py-sidebar">
+        <div className="traffic-drag" />
 
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', marginTop: 8 }}>开箱示例</div>
+        <div className="side-group-label">脚本模板</div>
         {PRESETS.map((p) => (
           <button
-            key={p.title}
-            onClick={() => setCode(p.code)}
-            style={{ textAlign: 'left', padding: '8px 10px', borderRadius: 8, border: '1px solid rgba(0,0,0,0.08)', background: '#f8fafc', cursor: 'pointer', fontSize: 12.5, fontWeight: 600 }}
+            key={p.id}
+            className={`preset-btn ${activePreset === p.id ? 'active' : ''}`}
+            onClick={() => {
+              setActivePreset(p.id)
+              setCode(p.code)
+            }}
           >
             {p.title}
           </button>
         ))}
 
-        <div style={{ fontSize: 11, fontWeight: 700, color: '#64748b', marginTop: 10 }}>
-          已保存片段 ({snippets.length})
+        <div className="side-group-label" style={{ marginTop: 12 }}>
+          已保存脚本 ({snippets.length})
         </div>
         <div style={{ flex: 1, overflowY: 'auto' }}>
           {snippets.map((s) => (
-            <button
+            <div
               key={s.recordId}
-              onClick={() => setCode(String(s.data.code ?? ''))}
-              style={{ display: 'block', width: '100%', textAlign: 'left', padding: '6px 8px', marginBottom: 4, borderRadius: 6, border: 'none', background: '#f3e8ff', color: '#6b21a8', cursor: 'pointer', fontSize: 12 }}
+              className="saved-item"
+              onClick={() => {
+                setActivePreset('')
+                setCode(String(s.data.code ?? ''))
+              }}
             >
-              {String(s.data.title ?? s.recordId)}
-            </button>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {String(s.data.title ?? s.recordId)}
+              </span>
+              <button
+                className="saved-del"
+                title="删除"
+                onClick={(e) => void removeSnippet(s.recordId, e)}
+              >
+                ×
+              </button>
+            </div>
           ))}
+          {snippets.length === 0 && (
+            <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '2px 8px' }}>
+              点击右上角「保存」收纳常用代码
+            </div>
+          )}
         </div>
       </aside>
 
-      <main style={{ flex: 1, padding: 24, overflowY: 'auto' }}>
-        {!desktop && (
-          <div style={{ background: '#fffbeb', border: '1px solid #fde68a', padding: 12, borderRadius: 10, marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 13 }}>浏览器不具备本地 Python 执行权限，请用桌面端运行。</span>
-            <button onClick={() => openInDesktop('py-agent-studio')}>在桌面端打开</button>
+      <main className="py-main">
+        <header className="py-topbar">
+          <span className="py-topbar-title">PyAgent Studio</span>
+          <div className="py-topbar-actions">
+            {!desktop && (
+              <button className="btn-soft" onClick={() => openInDesktop('py-agent-studio')}>
+                在桌面端打开
+              </button>
+            )}
+            <button className="btn-soft" onClick={() => void saveSnippet()}>
+              保存脚本
+            </button>
+            <button
+              className="btn-blue"
+              data-testid="btn-run-py"
+              disabled={!desktop || running}
+              onClick={() => void runCode()}
+            >
+              {running ? '运行中…' : '运行 ⌘↵'}
+            </button>
           </div>
-        )}
+        </header>
 
-        <div style={{ background: '#fff', borderRadius: 14, padding: 18, border: '1px solid rgba(0,0,0,0.08)', marginBottom: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-            <strong>Python 代码单元</strong>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={() => void saveSnippet()} style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}>
-                同步保存
-              </button>
-              <button onClick={() => void explainWithAi()} style={{ padding: '7px 12px', borderRadius: 8, border: 'none', background: '#f3e8ff', color: '#6b21a8', fontWeight: 600, cursor: 'pointer' }}>
-                AI 解释代码
-              </button>
-              <button onClick={() => void runCode()} style={{ padding: '7px 16px', borderRadius: 8, border: 'none', background: '#7c3aed', color: '#fff', fontWeight: 600, cursor: 'pointer' }}>
-                ▶ 运行代码
-              </button>
+        <div className="py-workspace">
+          <div className="code-card">
+            <div className="code-header">
+              <span>Python 3 编辑器</span>
+              <span>按 ⌘ + Return 立即运行</span>
             </div>
+            <textarea
+              className="code-editor"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault()
+                  void runCode()
+                }
+              }}
+              spellCheck={false}
+            />
           </div>
 
-          <textarea
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            rows={10}
-            style={{ width: '100%', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 13, padding: 12, borderRadius: 10, border: 'none', background: '#0f172a', color: '#e2e8f0', lineHeight: 1.5 }}
-          />
+          <div className="output-grid">
+            <div className="out-card">
+              <div className="out-head">
+                <span>运行输出</span>
+                <span className="out-meta">{meta}</span>
+              </div>
+              <pre className="out-pre">
+                {output || '点击右上角「运行」查看真实 Python 执行结果。'}
+              </pre>
+              {errOut && <pre className="err-pre">{errOut}</pre>}
+            </div>
+
+            {artifacts.length > 0 && (
+              <div className="out-card">
+                <div className="out-head">
+                  <span>生成图表预览</span>
+                  {bridge?.revealInFinder && (
+                    <button
+                      className="btn-soft"
+                      style={{ height: 24, fontSize: 11.5, padding: '0 9px' }}
+                      onClick={() => void bridge.revealInFinder!(artifacts[0]!.fileName)}
+                    >
+                      在访达中显示
+                    </button>
+                  )}
+                </div>
+                <div className="artifact-box">
+                  {artifacts.map((art) => (
+                    <img
+                      key={art.fileName}
+                      className="artifact-img"
+                      src={art.mediaUrl}
+                      alt={art.fileName}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-
-        <div style={{ background: '#fff', borderRadius: 14, padding: 18, border: '1px solid rgba(0,0,0,0.08)', marginBottom: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
-            <strong>运行输出</strong>
-            <span style={{ fontSize: 12, color: '#64748b' }}>{meta}</span>
-          </div>
-          <pre style={{ margin: 0, background: '#f8fafc', padding: 12, borderRadius: 8, fontSize: 12.5, overflowX: 'auto' }}>
-            {output || '点击右上角「运行代码」查看真实 Python 输出...'}
-          </pre>
-          {errOut && (
-            <pre style={{ margin: '10px 0 0', background: '#fef2f2', color: '#b91c1c', padding: 12, borderRadius: 8, fontSize: 12 }}>
-              {errOut}
-            </pre>
-          )}
-        </div>
-
-        {aiExplain && (
-          <div style={{ background: '#fff', borderRadius: 14, padding: 18, border: '1px solid rgba(0,0,0,0.08)' }}>
-            <strong>AI 助手解释</strong>
-            <p style={{ margin: '8px 0 0', fontSize: 13.5, lineHeight: 1.55 }}>{aiExplain}</p>
-          </div>
-        )}
       </main>
     </div>
   )

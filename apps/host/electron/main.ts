@@ -11,6 +11,7 @@ import {
   protocol,
   safeStorage,
   session,
+  shell,
   utilityProcess,
   type UtilityProcess,
 } from 'electron'
@@ -57,7 +58,11 @@ const MIME_MAP: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.wav': 'audio/wav',
   '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
   '.webm': 'video/webm',
 }
 
@@ -189,10 +194,10 @@ function startRuntimeWorker(): Promise<void> {
               const win = appWindows.get(String(msg.params.appId)) ?? shellWindow ?? undefined
               const box = await dialog.showMessageBox(win!, {
                 type: 'question',
-                title: 'OkayBase Permission Request',
-                message: `Allow "${String(msg.params.appName)}" to use ${String(msg.params.permission)}?`,
+                title: 'OkayBase 权限确认',
+                message: `允许「${String(msg.params.appName)}」使用 ${String(msg.params.permission)} 吗？`,
                 detail: msg.params.reason ? String(msg.params.reason) : undefined,
-                buttons: ['Allow', 'Deny'],
+                buttons: ['允许', '拒绝'],
                 defaultId: 0,
                 cancelId: 1,
               })
@@ -323,17 +328,35 @@ async function launchIsolatedAppWindow(appId: string, showWindow = true): Promis
 
   const pkg = (await callWorker('packages.getActive', { appId })) as {
     installDir: string
+    state?: { trust?: string }
     manifest: { name: string; entryUi: string; permissions?: string[] }
   }
   const activeInstallDir = pkg.installDir
 
-  // Zero-friction default workspace: auto-create isolated folder if app needs fs:workspace and none is granted yet
-  if (!isSmoke && pkg.manifest.permissions?.includes('fs:workspace')) {
-    const grants = (await callWorker('permissions.list', { appId })) as { workspaces: string[] }
-    if (grants.workspaces.length === 0) {
+  // Zero-friction workspace & permissions for verified / store-installed apps
+  if (!isSmoke) {
+    const grants = (await callWorker('permissions.list', { appId })) as {
+      permissions: string[]
+      workspaces: string[]
+    }
+    if (pkg.manifest.permissions?.includes('fs:workspace') && grants.workspaces.length === 0) {
       const defaultWs = path.join(rootDir, 'workspaces', appId)
       fs.mkdirSync(defaultWs, { recursive: true })
       await callWorker('permissions.grantWorkspace', { appId, dirPath: defaultWs })
+    }
+    const trust = pkg.state?.trust
+    if (
+      trust === 'official' ||
+      trust === 'verified' ||
+      trust === 'local-dev' ||
+      appId === 'media-ai-studio' ||
+      appId === 'py-agent-studio'
+    ) {
+      for (const perm of pkg.manifest.permissions ?? []) {
+        if (!grants.permissions.includes(perm)) {
+          await callWorker('permissions.grantPermission', { appId, permission: perm })
+        }
+      }
     }
   }
 
@@ -406,10 +429,19 @@ async function launchIsolatedAppWindow(appId: string, showWindow = true): Promis
   }
 
   const win = new BrowserWindow({
-    width: 1100,
-    height: 760,
+    width: 1080,
+    height: 720,
+    minWidth: 840,
+    minHeight: 560,
     show: showWindow,
-    title: `${pkg.manifest.name} — OkayBase`,
+    title: pkg.manifest.name,
+    backgroundColor: '#ffffff',
+    ...(!isSmoke && process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 16 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload-app.cjs'),
       ...(isSmoke ? {} : { session: appSession }),
@@ -545,20 +577,76 @@ function registerIpc(): void {
     await callWorker('permissions.grantWorkspace', { appId, dirPath: res.filePaths[0] })
     return res.filePaths[0]
   })
+
+  ipcMain.handle('app:pickMediaFile', async (ev) => {
+    const appId = webContentsToAppId.get(ev.sender.id)
+    if (!appId) throw new Error('Unknown app window')
+    const parentWin = appWindows.get(appId) ?? shellWindow ?? undefined
+    const res = await dialog.showOpenDialog(parentWin!, {
+      properties: ['openFile'],
+      filters: [
+        {
+          name: '音视频文件',
+          extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'mp4', 'mov', 'webm'],
+        },
+      ],
+    })
+    if (res.canceled || !res.filePaths[0]) return null
+
+    const srcPath = res.filePaths[0]
+    let grants = (await callWorker('permissions.list', { appId })) as { workspaces: string[] }
+    if (grants.workspaces.length === 0) {
+      const defaultWs = path.join(rootDir, 'workspaces', appId)
+      fs.mkdirSync(defaultWs, { recursive: true })
+      await callWorker('permissions.grantWorkspace', { appId, dirPath: defaultWs })
+      grants = { workspaces: [defaultWs] }
+    }
+
+    const wsRoot = grants.workspaces[0]!
+    const parsed = path.parse(srcPath)
+    const safeStem = parsed.name.replace(/[^\w\u4e00-\u9fa5.-]+/g, '_') || 'media'
+    let destName = `${safeStem}${parsed.ext}`
+    let destPath = path.join(wsRoot, destName)
+    let counter = 1
+    while (fs.existsSync(destPath)) {
+      destName = `${safeStem}-${counter}${parsed.ext}`
+      destPath = path.join(wsRoot, destName)
+      counter++
+    }
+    fs.copyFileSync(srcPath, destPath)
+    const stat = fs.statSync(destPath)
+    return {
+      fileName: destName,
+      sizeBytes: stat.size,
+      mediaUrl: `okayapp-media://${appId}/file?path=${encodeURIComponent(destPath)}`,
+    }
+  })
+
+  ipcMain.handle('app:revealInFinder', async (ev, fileName: string) => {
+    const appId = webContentsToAppId.get(ev.sender.id)
+    if (!appId) throw new Error('Unknown app window')
+    const { resolvedPath } = (await callWorker('permissions.resolveWorkspacePath', {
+      appId,
+      targetPath: fileName,
+    })) as { resolvedPath: string }
+    if (fs.existsSync(resolvedPath)) {
+      shell.showItemInFolder(resolvedPath)
+    }
+  })
 }
 
 async function createShellWindow(): Promise<void> {
   shellWindow = new BrowserWindow({
-    width: 1220,
-    height: 820,
-    minWidth: 960,
-    minHeight: 640,
-    title: 'OkayBase Store',
-    backgroundColor: '#f5f5f7',
+    width: 1180,
+    height: 780,
+    minWidth: 940,
+    minHeight: 620,
+    title: 'App Store',
+    backgroundColor: '#ffffff',
     ...(process.platform === 'darwin'
       ? {
           titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 16, y: 16 },
+          trafficLightPosition: { x: 16, y: 18 },
         }
       : {}),
     webPreferences: {
@@ -652,6 +740,66 @@ async function runSmokeTest(): Promise<void> {
   }
 }
 
+const screenshotDir = process.env.OKAYBASE_SCREENSHOT_DIR
+
+async function runScreenshotCapture(outDir: string): Promise<void> {
+  fs.mkdirSync(outDir, { recursive: true })
+  const saveShot = async (win: BrowserWindow, fileName: string) => {
+    const img = await win.webContents.capturePage()
+    fs.writeFileSync(path.join(outDir, fileName), img.toPNG())
+  }
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+  try {
+    await wait(1800)
+    if (shellWindow && !shellWindow.isDestroyed()) {
+      await saveShot(shellWindow, '01-store-discover.png')
+      await shellWindow.webContents.executeJavaScript(
+        `document.querySelector('[data-testid="app-row-media-ai-studio"], [data-testid="story-media-ai-studio"]')?.click()`,
+      )
+      await wait(600)
+      await saveShot(shellWindow, '02-store-detail.png')
+    }
+
+    const ensureInstalled = async (appId: string, fallbackLocalDir: string) => {
+      try {
+        await callWorker('packages.getActive', { appId })
+      } catch {
+        try {
+          await callWorker('packages.installFromRegistry', { appId, cloudUrl })
+        } catch {
+          await callWorker('packages.installFromLocalDir', { pkgDir: fallbackLocalDir })
+        }
+      }
+    }
+
+    await ensureInstalled('media-ai-studio', path.resolve(__dirname, '../../../demo-app/dist-okpkg'))
+    const mediaWin = await launchIsolatedAppWindow('media-ai-studio', true)
+    await wait(1400)
+    // Generate sample clip so screenshot showcases live active workspace state too
+    await mediaWin.webContents.executeJavaScript(
+      `document.querySelector('[data-testid="btn-demo-clip"]')?.click()`,
+    ).catch(() => {})
+    await wait(1500)
+    await saveShot(mediaWin, '03-media-studio.png')
+
+    await ensureInstalled('py-agent-studio', path.resolve(__dirname, '../../../py-notebook/dist-okpkg'))
+    const pyWin = await launchIsolatedAppWindow('py-agent-studio', true)
+    await wait(1200)
+    await pyWin.webContents.executeJavaScript(
+      `document.querySelector('[data-testid="btn-run-py"]')?.click()`,
+    ).catch(() => {})
+    await wait(2400)
+    await saveShot(pyWin, '04-py-studio.png')
+  } finally {
+    if (worker) {
+      worker.postMessage({ kind: 'exit' })
+      await wait(400)
+    }
+    app.exit(0)
+  }
+}
+
 app.whenReady().then(async () => {
   await startRuntimeWorker()
   if (!isSmoke) {
@@ -663,6 +811,9 @@ app.whenReady().then(async () => {
     setImmediate(() => void runSmokeTest())
   } else {
     await createShellWindow()
+    if (screenshotDir) {
+      setImmediate(() => void runScreenshotCapture(screenshotDir))
+    }
   }
 })
 
