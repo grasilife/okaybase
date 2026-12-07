@@ -23,6 +23,15 @@ import {
   uninstallNativeApp,
   type StandaloneAppConfig,
 } from './native-installer.js'
+import {
+  cancelExternalInstall,
+  detectExternalApps,
+  installExternalApp,
+  launchExternalApp,
+  uninstallExternalApp,
+  type DetectedExternalApp,
+  type ExternalPlatformSpec,
+} from './external-installer.js'
 
 // Must register custom schemes before app ready
 protocol.registerSchemesAsPrivileged([
@@ -575,6 +584,48 @@ function registerIpc(): void {
     return res
   })
 
+  ipcMain.handle(
+    'host:detectExternalApps',
+    async (_ev, items: Array<{ appId: string; macos?: ExternalPlatformSpec }>) => {
+      return detectExternalApps(items)
+    },
+  )
+
+  ipcMain.handle(
+    'host:installExternalApp',
+    async (
+      _ev,
+      payload: { appId: string; name: string; version: string; macos?: ExternalPlatformSpec },
+    ) => {
+      return installExternalApp(payload, rootDir, (ev) => {
+        if (shellWindow && !shellWindow.isDestroyed()) {
+          shellWindow.webContents.send('host:installProgress', ev)
+        }
+      })
+    },
+  )
+
+  ipcMain.handle('host:cancelInstall', async (_ev, appId: string) => {
+    cancelExternalInstall(appId)
+    return { ok: true }
+  })
+
+  ipcMain.handle('host:launchExternalApp', async (_ev, detected: DetectedExternalApp) => {
+    await launchExternalApp(detected)
+    return { ok: true }
+  })
+
+  ipcMain.handle('host:uninstallExternalApp', async (_ev, detected: DetectedExternalApp) => {
+    return uninstallExternalApp(detected)
+  })
+
+  ipcMain.handle('host:openExternalUrl', async (_ev, url: string) => {
+    if (url && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url)
+    }
+    return { ok: true }
+  })
+
   ipcMain.handle('host:pickDirectory', async () => {
     const res = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     return res.canceled ? null : res.filePaths[0] ?? null
@@ -850,14 +901,57 @@ async function runScreenshotCapture(outDir: string): Promise<void> {
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
   try {
-    await wait(1800)
+    await wait(2000)
     if (shellWindow && !shellWindow.isDestroyed()) {
+      await shellWindow.webContents.executeJavaScript(`
+        new Promise((resolve) => {
+          const tick = () => {
+            if (document.querySelector('[data-testid="app-row-claude-desktop"]')) resolve(true);
+            else setTimeout(tick, 120);
+          };
+          tick();
+          setTimeout(() => resolve(false), 5000);
+        })
+      `).catch(() => {})
+      await wait(300)
       await saveShot(shellWindow, '01-store-discover.png')
       await shellWindow.webContents.executeJavaScript(
-        `document.querySelector('[data-testid="app-row-media-ai-studio"], [data-testid="story-media-ai-studio"]')?.click()`,
+        `document.querySelector('[data-testid="app-row-claude-desktop"]')?.click()`,
       )
+      await wait(700)
+      await saveShot(shellWindow, '02-store-detail-claude.png')
+    }
+
+    const webUrl = process.env.OKAYBASE_WEB_URL
+    if (webUrl) {
+      const webWin = new BrowserWindow({
+        width: 1280,
+        height: 820,
+        show: true,
+        backgroundColor: '#ffffff',
+      })
+      await webWin.loadURL(webUrl)
+      await wait(1600)
+      await webWin.webContents.executeJavaScript(`window.getSelection()?.removeAllRanges()`).catch(() => {})
+      await wait(150)
+      await saveShot(webWin, '05-web-home.png')
+
+      await webWin.webContents.executeJavaScript(`window.location.hash = '#store'`)
+      await wait(800)
+      await saveShot(webWin, '06-web-store.png')
+
+      await webWin.webContents.executeJavaScript(`window.location.hash = '#compare'`)
       await wait(600)
-      await saveShot(shellWindow, '02-store-detail.png')
+      await saveShot(webWin, '07-web-compare.png')
+
+      await webWin.webContents.executeJavaScript(`window.location.hash = '#docs'`)
+      await wait(600)
+      await saveShot(webWin, '08-web-docs.png')
+
+      await webWin.webContents.executeJavaScript(`window.location.hash = '#account'`)
+      await wait(600)
+      await saveShot(webWin, '09-web-account.png')
+      webWin.close()
     }
 
     const ensureInstalled = async (appId: string, fallbackLocalDir: string) => {
@@ -961,6 +1055,11 @@ if (!isSmoke && !process.env.OKAYBASE_INSTALL_STORE_ONLY && !process.env.OKAYBAS
 app.whenReady().then(async () => {
   await startRuntimeWorker()
   if (!isSmoke) {
+    try {
+      app.setAsDefaultProtocolClient('okaybase')
+    } catch {
+      // ignore if dev runner cannot register
+    }
     registerProtocols()
   }
   registerIpc()
@@ -1020,6 +1119,21 @@ app.whenReady().then(async () => {
     if (screenshotDir) {
       setImmediate(() => void runScreenshotCapture(screenshotDir))
     }
+  }
+})
+
+app.on('open-url', (ev, rawUrl) => {
+  ev.preventDefault()
+  try {
+    const u = new URL(rawUrl)
+    const appId = u.pathname.replace(/^\/+/, '') || u.hostname
+    if (appId && shellWindow && !shellWindow.isDestroyed()) {
+      shellWindow.show()
+      shellWindow.focus()
+      shellWindow.webContents.send('host:deepLink', { appId })
+    }
+  } catch {
+    // ignore malformed url
   }
 })
 

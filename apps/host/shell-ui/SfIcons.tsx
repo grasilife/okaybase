@@ -18,6 +18,20 @@ export function StarIcon({ size = 16, className }: IconProps) {
   )
 }
 
+export function SparklesIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
+      <path
+        d="M10 2.5L11.55 7.2L16.25 8.75L11.55 10.3L10 15L8.45 10.3L3.75 8.75L8.45 7.2L10 2.5Z"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path d="M15.5 13.5L16.1 15.1L17.7 15.7L16.1 16.3L15.5 17.9L14.9 16.3L13.3 15.7L14.9 15.1L15.5 13.5Z" fill="currentColor" />
+    </svg>
+  )
+}
+
 export function PaintbrushIcon({ size = 16, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
@@ -53,12 +67,29 @@ export function HammerIcon({ size = 16, className }: IconProps) {
         strokeWidth="1.5"
         strokeLinecap="round"
       />
+      <path d="M13.8 2.9L17.1 6.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+export function BoltIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
       <path
-        d="M13.8 2.9L17.1 6.2"
+        d="M11.2 2.5L4.5 11.2H10L8.8 17.5L15.5 8.8H10L11.2 2.5Z"
         stroke="currentColor"
         strokeWidth="1.5"
-        strokeLinecap="round"
+        strokeLinejoin="round"
       />
+    </svg>
+  )
+}
+
+export function DownloadCircleIcon({ size = 16, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
+      <circle cx="10" cy="10" r="7.25" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M10 6.5V13M10 13L7.2 10.2M10 13L12.8 10.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -70,6 +101,15 @@ export function InstalledIcon({ size = 16, className }: IconProps) {
       <rect x="11" y="3" width="6" height="6" rx="1.6" stroke="currentColor" strokeWidth="1.5" />
       <rect x="3" y="11" width="6" height="6" rx="1.6" stroke="currentColor" strokeWidth="1.5" />
       <rect x="11" y="11" width="6" height="6" rx="1.6" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  )
+}
+
+export function PlusSquareIcon({ size = 15, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
+      <rect x="3" y="3" width="14" height="14" rx="3.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M10 6.5V13.5M6.5 10H13.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   )
 }
@@ -86,13 +126,7 @@ export function SearchIcon({ size = 13, className }: IconProps) {
 export function ChevronLeftIcon({ size = 16, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
-      <path
-        d="M12.5 4.5L7 10L12.5 15.5"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <path d="M12.5 4.5L7 10L12.5 15.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -100,12 +134,7 @@ export function ChevronLeftIcon({ size = 16, className }: IconProps) {
 export function RefreshIcon({ size = 15, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
-      <path
-        d="M15.8 7.5A6.5 6.5 0 0 0 4.5 6.2M4.2 12.5A6.5 6.5 0 0 0 15.5 13.8"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-      />
+      <path d="M15.8 7.5A6.5 6.5 0 0 0 4.5 6.2M4.2 12.5A6.5 6.5 0 0 0 15.5 13.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
       <path d="M16 4V7.8H12.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
       <path d="M4 16V12.2H7.8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
@@ -125,13 +154,15 @@ export function CheckCircleIcon({ size = 16, className }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
       <circle cx="10" cy="10" r="8" fill="#007AFF" fillOpacity="0.12" />
-      <path
-        d="M6.8 10.2L9 12.4L13.5 7.8"
-        stroke="#007AFF"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <path d="M6.8 10.2L9 12.4L13.5 7.8" stroke="#007AFF" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export function ArrowUpRightIcon({ size = 13, className }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" className={className}>
+      <path d="M6 14L14 6M14 6H7.5M14 6V12.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }

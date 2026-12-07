@@ -82,11 +82,24 @@ export const apps = pgTable('apps', {
   ownerUserId: text('owner_user_id').notNull(),
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
+  listingType: text('listing_type').notNull().default('okaybase'),
   trust: text('trust').notNull().default('community'),
   latestVersion: text('latest_version').notNull(),
   permissions: jsonb('permissions').$type<string[]>().notNull(),
   runtimes: jsonb('runtimes').$type<Record<string, unknown>>().notNull(),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
+})
+
+export const appReviews = pgTable('app_reviews', {
+  id: text('id').primaryKey(),
+  appId: text('app_id').notNull(),
+  userId: text('user_id').notNull(),
+  authorName: text('author_name').notNull(),
+  rating: integer('rating').notNull(),
+  title: text('title').notNull().default(''),
+  body: text('body').notNull().default(''),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
 })
 
 export const appVersions = pgTable(

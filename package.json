@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@12.16.1",
   "scripts": {
-    "build": "pnpm --filter @okaybase/protocol build && pnpm --filter @okaybase/runtime-core build && pnpm --filter @okaybase/sdk build && pnpm --filter @okaybase/vite-plugin build && pnpm --filter @okaybase/cli build && pnpm --filter @okaybase/demo-app build && pnpm --filter @okaybase/py-notebook build && pnpm --filter @okaybase/host build",
+    "build": "pnpm --filter @okaybase/protocol build && pnpm --filter @okaybase/runtime-core build && pnpm --filter @okaybase/sdk build && pnpm --filter @okaybase/vite-plugin build && pnpm --filter @okaybase/cli build && pnpm --filter @okaybase/demo-app build && pnpm --filter @okaybase/py-notebook build && pnpm --filter @okaybase/host build && pnpm --filter @okaybase/web build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "vitest run",
     "test:e2e": "vitest run tests/e2e",

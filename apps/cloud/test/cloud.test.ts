@@ -219,6 +219,54 @@ describe('@okaybase/cloud', () => {
       }
       expect(pullJson.entries[0]?.recordId).toBe('proj-1')
       expect(pullJson.entries[0]?.payload.title).toBe('Synced from Client A')
+
+      // 7. Hybrid External App submission, reviews & preview SVG
+      const extRes = await fetch(`${server.url}/api/registry/external`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${regJson.accessToken}`,
+        },
+        body: JSON.stringify({
+          appId: 'external-agent-test',
+          name: 'External Agent Test',
+          version: '1.2.0',
+          tagline: 'Legacy desktop agent bridge',
+          description: 'Submitted through dual-track hybrid API',
+          category: 'agents',
+          homepageUrl: 'https://example.com',
+          platforms: {
+            macos: { kind: 'webpage', url: 'https://example.com/mac' },
+            windows: { kind: 'webpage', url: 'https://example.com/win' },
+          },
+        }),
+      })
+      expect(extRes.status).toBe(201)
+
+      const revPost = await fetch(`${server.url}/api/registry/apps/external-agent-test/reviews`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${regJson.accessToken}`,
+        },
+        body: JSON.stringify({
+          rating: 5,
+          title: 'Works seamlessly',
+          body: 'One-click install and discovery works smoothly.',
+        }),
+      })
+      expect(revPost.status).toBe(201)
+
+      const catCheck = (await (await fetch(`${server.url}/api/registry/catalog`)).json()) as {
+        apps: Array<{ appId: string; listingType: string; ratingCount: number }>
+      }
+      const extItem = catCheck.apps.find((a) => a.appId === 'external-agent-test')
+      expect(extItem?.listingType).toBe('external')
+      expect(extItem?.ratingCount).toBe(1)
+
+      const previewSvgRes = await fetch(`${server.url}/api/assets/preview/external-agent-test.svg`)
+      expect(previewSvgRes.status).toBe(200)
+      expect(await previewSvgRes.text()).toContain('External Agent Test')
     } finally {
       await server.close()
       await cloud.close()

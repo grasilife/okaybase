@@ -51,16 +51,52 @@ export type LocalFnEntry = z.infer<typeof LocalFnEntrySchema>
 export const AppCategorySchema = z.enum(['create', 'develop', 'agents', 'utilities'])
 export type AppCategory = z.infer<typeof AppCategorySchema>
 
+export const ListingTypeSchema = z.enum(['okaybase', 'external'])
+export type ListingType = z.infer<typeof ListingTypeSchema>
+
+export const PlatformInstallerSchema = z.object({
+  kind: z.enum(['dmg', 'zip', 'pkg', 'exe', 'msi', 'cli', 'webpage']),
+  url: z.string().url(),
+  installCommand: z.string().optional(),
+  sha256: z.string().optional(),
+  sizeLabel: z.string().optional(),
+  minOs: z.string().optional(),
+  bundleName: z.string().optional(),
+  cliBin: z.string().optional(),
+})
+export type PlatformInstaller = z.infer<typeof PlatformInstallerSchema>
+
+export const AppPlatformsSchema = z.object({
+  macos: PlatformInstallerSchema.optional(),
+  windows: PlatformInstallerSchema.optional(),
+})
+export type AppPlatforms = z.infer<typeof AppPlatformsSchema>
+
+export const AppReviewSchema = z.object({
+  id: z.string(),
+  appId: z.string(),
+  userId: z.string(),
+  authorName: z.string(),
+  rating: z.number().int().min(1).max(5),
+  title: z.string(),
+  body: z.string(),
+  createdAt: z.string(),
+})
+export type AppReview = z.infer<typeof AppReviewSchema>
+
 export const AppManifestSchema = z.object({
   schemaVersion: z.literal(1).default(1),
   appId: AppIdSchema,
   name: z.string().min(1).max(80),
   version: SemverSchema,
-  description: z.string().max(500).default(''),
-  tagline: z.string().max(120).optional(),
+  description: z.string().max(1000).default(''),
+  tagline: z.string().max(160).optional(),
   category: AppCategorySchema.optional(),
   accentColor: z.string().max(32).optional(),
-  features: z.array(z.string().max(120)).optional(),
+  features: z.array(z.string().max(160)).optional(),
+  screenshots: z.array(z.string()).optional(),
+  releaseNotes: z.string().max(1000).optional(),
+  homepageUrl: z.string().optional(),
   entryUi: z.string().min(1).default('ui/index.html'),
   entryLocal: z.string().min(1).default('local/handlers.mjs'),
   permissions: z.array(PermissionSchema).default([]),
@@ -109,11 +145,20 @@ export const CatalogEntrySchema = z.object({
   appId: AppIdSchema,
   name: z.string().min(1),
   description: z.string().default(''),
+  listingType: ListingTypeSchema.default('okaybase'),
   tagline: z.string().optional(),
   category: AppCategorySchema.optional(),
   accentColor: z.string().optional(),
   features: z.array(z.string()).optional(),
   author: z.string().optional(),
+  homepageUrl: z.string().optional(),
+  releaseNotes: z.string().optional(),
+  screenshots: z.array(z.string()).default([]),
+  platforms: AppPlatformsSchema.optional(),
+  ratingAvg: z.number().default(4.9),
+  ratingCount: z.number().int().default(0),
+  downloadsCount: z.number().int().default(0),
+  featuredRank: z.number().int().optional(),
   latestVersion: SemverSchema,
   trust: TrustTierSchema,
   permissions: z.array(PermissionSchema),

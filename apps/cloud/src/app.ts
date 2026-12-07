@@ -14,10 +14,12 @@ import { createRegistryRouter } from './routes/registry.js'
 import { createRuntimesRouter } from './routes/runtimes.js'
 import { createSyncRouter } from './routes/sync.js'
 import { LocalBlobStore, R2BlobStore, type BlobStore } from './storage/blob-store.js'
+import { seedExternalCatalog } from './seed/external-catalog.js'
 
 export interface CloudAppConfig {
   dataDir?: string
   inMemory?: boolean
+  seedExternal?: boolean
   databaseUrl?: string
   jwtSecret?: string
   signingKeys?: Ed25519KeyPair
@@ -76,6 +78,10 @@ export async function createCloudApp(config: CloudAppConfig = {}): Promise<Cloud
   const blobs: BlobStore = config.r2
     ? new R2BlobStore(config.r2)
     : new LocalBlobStore(path.join(dataDir, 'blobs'))
+
+  if (config.seedExternal) {
+    await seedExternalCatalog(dbHandle.db)
+  }
 
   const signingKeys = config.signingKeys ?? loadOrCreateSigningKeys(dataDir, inMemory)
 

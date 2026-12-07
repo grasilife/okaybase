@@ -87,11 +87,27 @@ CREATE TABLE IF NOT EXISTS apps (
   owner_user_id TEXT NOT NULL,
   name TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  listing_type TEXT NOT NULL DEFAULT 'okaybase',
   trust TEXT NOT NULL DEFAULT 'community',
   latest_version TEXT NOT NULL,
   permissions JSONB NOT NULL,
   runtimes JSONB NOT NULL,
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS listing_type TEXT NOT NULL DEFAULT 'okaybase';
+ALTER TABLE apps ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS app_reviews (
+  id TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  rating INTEGER NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE IF NOT EXISTS app_versions (

@@ -16,6 +16,9 @@ export interface OkaybaseAppConfig {
   category?: AppCategory
   accentColor?: string
   features?: string[]
+  screenshots?: string[]
+  releaseNotes?: string
+  homepageUrl?: string
   author?: string
   permissions?: Permission[]
   runtimes?: RuntimeRequirements

@@ -5,6 +5,7 @@ const dataDir = process.env.OKAYBASE_CLOUD_DATA_DIR ?? './data/cloud'
 
 const cloud = await createCloudApp({
   dataDir,
+  seedExternal: true,
   r2:
     process.env.R2_ENDPOINT &&
     process.env.R2_BUCKET &&
