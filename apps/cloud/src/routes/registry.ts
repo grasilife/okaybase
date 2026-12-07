@@ -53,18 +53,35 @@ export function createRegistryRouter(
 
   app.get('/api/registry/catalog', async (c) => {
     const rows = await db.select().from(apps).orderBy(desc(apps.updatedAt))
-    return c.json({
-      apps: rows.map((r) => ({
-        appId: r.appId,
-        name: r.name,
-        description: r.description,
-        latestVersion: r.latestVersion,
-        trust: r.trust,
-        permissions: r.permissions,
-        runtimes: r.runtimes,
-        updatedAt: r.updatedAt.toISOString(),
-      })),
-    })
+    const enriched = await Promise.all(
+      rows.map(async (r) => {
+        const verRows = await db
+          .select()
+          .from(appVersions)
+          .where(and(eq(appVersions.appId, r.appId), eq(appVersions.version, r.latestVersion)))
+          .limit(1)
+        const manifest = (verRows[0]?.envelope as {
+          payload?: { manifest?: Record<string, unknown> }
+        } | undefined)?.payload?.manifest
+        return {
+          appId: r.appId,
+          name: r.name,
+          description: r.description,
+          tagline: typeof manifest?.tagline === 'string' ? manifest.tagline : undefined,
+          category: typeof manifest?.category === 'string' ? manifest.category : undefined,
+          accentColor: typeof manifest?.accentColor === 'string' ? manifest.accentColor : undefined,
+          features: Array.isArray(manifest?.features) ? manifest.features : undefined,
+          author: typeof manifest?.author === 'string' ? manifest.author : undefined,
+          localFns: Array.isArray(manifest?.localFns) ? manifest.localFns : undefined,
+          latestVersion: r.latestVersion,
+          trust: r.trust,
+          permissions: r.permissions,
+          runtimes: r.runtimes,
+          updatedAt: r.updatedAt.toISOString(),
+        }
+      }),
+    )
+    return c.json({ apps: enriched })
   })
 
   app.get('/api/registry/apps/:appId/latest', async (c) => {

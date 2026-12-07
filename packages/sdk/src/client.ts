@@ -1,4 +1,10 @@
-import type { AppManifest, Permission, RuntimeRequirements, SyncRecord } from '@okaybase/protocol'
+import type {
+  AppCategory,
+  AppManifest,
+  Permission,
+  RuntimeRequirements,
+  SyncRecord,
+} from '@okaybase/protocol'
 import { getHostBridge, isDesktopHost } from './local-fn.js'
 
 export interface OkaybaseAppConfig {
@@ -6,6 +12,10 @@ export interface OkaybaseAppConfig {
   name: string
   version: string
   description?: string
+  tagline?: string
+  category?: AppCategory
+  accentColor?: string
+  features?: string[]
   author?: string
   permissions?: Permission[]
   runtimes?: RuntimeRequirements

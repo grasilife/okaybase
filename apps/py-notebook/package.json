@@ -1,0 +1,27 @@
+{
+  "name": "@okaybase/py-notebook",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "OKAYBASE_TARGET=web vite build",
+    "build:desktop": "OKAYBASE_TARGET=desktop vite build",
+    "build": "pnpm build:web && pnpm build:desktop",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@okaybase/sdk": "workspace:*",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@okaybase/vite-plugin": "workspace:*",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

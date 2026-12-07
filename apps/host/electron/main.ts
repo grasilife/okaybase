@@ -323,9 +323,19 @@ async function launchIsolatedAppWindow(appId: string, showWindow = true): Promis
 
   const pkg = (await callWorker('packages.getActive', { appId })) as {
     installDir: string
-    manifest: { name: string; entryUi: string }
+    manifest: { name: string; entryUi: string; permissions?: string[] }
   }
   const activeInstallDir = pkg.installDir
+
+  // Zero-friction default workspace: auto-create isolated folder if app needs fs:workspace and none is granted yet
+  if (!isSmoke && pkg.manifest.permissions?.includes('fs:workspace')) {
+    const grants = (await callWorker('permissions.list', { appId })) as { workspaces: string[] }
+    if (grants.workspaces.length === 0) {
+      const defaultWs = path.join(rootDir, 'workspaces', appId)
+      fs.mkdirSync(defaultWs, { recursive: true })
+      await callWorker('permissions.grantWorkspace', { appId, dirPath: defaultWs })
+    }
+  }
 
   const appSession = isSmoke
     ? session.defaultSession
@@ -445,6 +455,20 @@ function registerIpc(): void {
     user: currentAuthUser,
   }))
 
+  ipcMain.handle('host:getBalance', async () => {
+    const token = secretGet('platform:token')
+    if (!token) return null
+    try {
+      const res = await fetch(`${cloudUrl}/api/billing/balance`, {
+        headers: { authorization: `Bearer ${token}` },
+      })
+      if (!res.ok) return null
+      return await res.json()
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle(
     'host:setAuthSession',
     async (
@@ -525,9 +549,18 @@ function registerIpc(): void {
 
 async function createShellWindow(): Promise<void> {
   shellWindow = new BrowserWindow({
-    width: 1200,
+    width: 1220,
     height: 820,
-    title: 'OkayBase Desktop Host',
+    minWidth: 960,
+    minHeight: 640,
+    title: 'OkayBase Store',
+    backgroundColor: '#f5f5f7',
+    ...(process.platform === 'darwin'
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          trafficLightPosition: { x: 16, y: 16 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload-shell.cjs'),
       sandbox: true,

@@ -48,12 +48,19 @@ export const LocalFnEntrySchema = z.object({
 })
 export type LocalFnEntry = z.infer<typeof LocalFnEntrySchema>
 
+export const AppCategorySchema = z.enum(['create', 'develop', 'agents', 'utilities'])
+export type AppCategory = z.infer<typeof AppCategorySchema>
+
 export const AppManifestSchema = z.object({
   schemaVersion: z.literal(1).default(1),
   appId: AppIdSchema,
   name: z.string().min(1).max(80),
   version: SemverSchema,
   description: z.string().max(500).default(''),
+  tagline: z.string().max(120).optional(),
+  category: AppCategorySchema.optional(),
+  accentColor: z.string().max(32).optional(),
+  features: z.array(z.string().max(120)).optional(),
   entryUi: z.string().min(1).default('ui/index.html'),
   entryLocal: z.string().min(1).default('local/handlers.mjs'),
   permissions: z.array(PermissionSchema).default([]),
@@ -102,6 +109,11 @@ export const CatalogEntrySchema = z.object({
   appId: AppIdSchema,
   name: z.string().min(1),
   description: z.string().default(''),
+  tagline: z.string().optional(),
+  category: AppCategorySchema.optional(),
+  accentColor: z.string().optional(),
+  features: z.array(z.string()).optional(),
+  author: z.string().optional(),
   latestVersion: SemverSchema,
   trust: TrustTierSchema,
   permissions: z.array(PermissionSchema),
