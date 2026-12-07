@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { createHmac } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import { sha256Hex, verifyEnvelope } from '@okaybase/protocol/crypto'
 import { createCloudApp } from '../src/app.js'
@@ -267,6 +268,115 @@ describe('@okaybase/cloud', () => {
       const previewSvgRes = await fetch(`${server.url}/api/assets/preview/external-agent-test.svg`)
       expect(previewSvgRes.status).toBe(200)
       expect(await previewSvgRes.text()).toContain('External Agent Test')
+    } finally {
+      await server.close()
+      await cloud.close()
+    }
+  })
+
+  it('isolates sync mutations & shapes across users even with identical mutationId/recordId and verifies Stripe webhook HMAC signature when configured', async () => {
+    const dir = makeTempDir()
+    const webhookSecret = 'whsec_test_secret_123'
+    const cloud = await createCloudApp({
+      dataDir: dir,
+      inMemory: true,
+      stripeWebhookSecret: webhookSecret,
+      allowManualTopup: false,
+    })
+    const server = await cloud.listenNode(0)
+
+    try {
+      const registerUser = async (email: string, name: string) => {
+        const res = await fetch(`${server.url}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email, password: 'password123', name }),
+        })
+        expect(res.status).toBe(201)
+        return (await res.json()) as { accessToken: string; user: { id: string } }
+      }
+
+      const alice = await registerUser('alice@okaybase.ai', 'Alice')
+      const bob = await registerUser('bob@okaybase.ai', 'Bob')
+
+      // Push identical mutationId & recordId for Alice and Bob
+      const sharedMutationId = 'mut_same_id_1'
+      for (const [token, title] of [
+        [alice.accessToken, 'Alice Secret Doc'],
+        [bob.accessToken, 'Bob Secret Doc'],
+      ] as const) {
+        const pushRes = await fetch(`${server.url}/api/sync/mutations/demo-app`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            mutations: [
+              {
+                mutationId: sharedMutationId,
+                tableName: 'docs',
+                recordId: 'doc-1',
+                op: 'upsert',
+                payload: { title },
+                createdAt: new Date().toISOString(),
+              },
+            ],
+          }),
+        })
+        expect(pushRes.status).toBe(200)
+        expect(((await pushRes.json()) as { applied: number }).applied).toBe(1)
+      }
+
+      const alicePull = (await (
+        await fetch(`${server.url}/api/sync/shapes/demo-app?offset=0`, {
+          headers: { authorization: `Bearer ${alice.accessToken}` },
+        })
+      ).json()) as { entries: Array<{ payload: { title: string } }> }
+      expect(alicePull.entries).toHaveLength(1)
+      expect(alicePull.entries[0]?.payload.title).toBe('Alice Secret Doc')
+
+      const bobPull = (await (
+        await fetch(`${server.url}/api/sync/shapes/demo-app?offset=0`, {
+          headers: { authorization: `Bearer ${bob.accessToken}` },
+        })
+      ).json()) as { entries: Array<{ payload: { title: string } }> }
+      expect(bobPull.entries).toHaveLength(1)
+      expect(bobPull.entries[0]?.payload.title).toBe('Bob Secret Doc')
+
+      // Manual topup blocked when allowManualTopup: false
+      const topupRes = await fetch(`${server.url}/api/billing/topup`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${alice.accessToken}`,
+        },
+        body: JSON.stringify({ credits: 100 }),
+      })
+      expect(topupRes.status).toBe(403)
+
+      // Stripe webhook rejects unsigned or tampered requests when stripeWebhookSecret is set
+      const rawEvt = JSON.stringify({
+        id: 'evt_hmac_1',
+        type: 'checkout.session.completed',
+        data: { object: { metadata: { userId: alice.user.id, credits: 300 } } },
+      })
+      const badHook = await fetch(`${server.url}/api/billing/webhook/stripe`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'stripe-signature': 't=1700000000,v1=deadbeef' },
+        body: rawEvt,
+      })
+      expect(badHook.status).toBe(401)
+
+      const ts = '1700000000'
+      const sig = createHmac('sha256', webhookSecret).update(`${ts}.${rawEvt}`).digest('hex')
+      const goodHook = await fetch(`${server.url}/api/billing/webhook/stripe`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'stripe-signature': `t=${ts},v1=${sig}` },
+        body: rawEvt,
+      })
+      expect(goodHook.status).toBe(200)
+      expect(((await goodHook.json()) as { ok: boolean }).ok).toBe(true)
     } finally {
       await server.close()
       await cloud.close()

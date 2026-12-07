@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { desc, eq } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -6,8 +6,41 @@ import type { CloudDb } from '../db/index.js'
 import { creditAccounts, creditLedger, stripeEvents, usageEvents } from '../db/schema.js'
 import { resolveAuthFromRequest } from './auth.js'
 
-export function createBillingRouter(db: CloudDb, jwtSecret: string) {
+export interface BillingRouterOptions {
+  stripeWebhookSecret?: string
+  allowManualTopup?: boolean
+}
+
+function verifyStripeSignature(rawBody: string, header: string | undefined, secret: string): boolean {
+  if (!header) return false
+  let timestamp = ''
+  const v1Signatures: string[] = []
+  for (const part of header.split(',')) {
+    const [k, v] = part.trim().split('=', 2)
+    if (k === 't' && v) timestamp = v
+    else if (k === 'v1' && v) v1Signatures.push(v)
+  }
+  if (!timestamp || v1Signatures.length === 0) return false
+  const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
+  const expectedBuf = Buffer.from(expected, 'hex')
+  return v1Signatures.some((sig) => {
+    try {
+      const sigBuf = Buffer.from(sig, 'hex')
+      return sigBuf.length === expectedBuf.length && timingSafeEqual(sigBuf, expectedBuf)
+    } catch {
+      return false
+    }
+  })
+}
+
+export function createBillingRouter(
+  db: CloudDb,
+  jwtSecret: string,
+  opts: BillingRouterOptions = {},
+) {
   const app = new Hono()
+  const allowManualTopup = opts.allowManualTopup ?? process.env.NODE_ENV !== 'production'
+  const stripeWebhookSecret = opts.stripeWebhookSecret ?? process.env.STRIPE_WEBHOOK_SECRET
 
   app.get('/api/billing/balance', async (c) => {
     const auth = await resolveAuthFromRequest(c.req.header('authorization'), db, jwtSecret)
@@ -44,6 +77,9 @@ export function createBillingRouter(db: CloudDb, jwtSecret: string) {
   })
 
   app.post('/api/billing/topup', async (c) => {
+    if (!allowManualTopup) {
+      return c.json({ error: 'Manual top-up is disabled in production' }, 403)
+    }
     const auth = await resolveAuthFromRequest(c.req.header('authorization'), db, jwtSecret)
     if (!auth) return c.json({ error: 'Unauthorized' }, 401)
     const { credits, reason } = z
@@ -90,6 +126,21 @@ export function createBillingRouter(db: CloudDb, jwtSecret: string) {
 
   // Idempotent Stripe webhook handler (dedupes via stripe_events.event_id)
   app.post('/api/billing/webhook/stripe', async (c) => {
+    const rawBody = await c.req.text()
+    if (stripeWebhookSecret) {
+      const ok = verifyStripeSignature(rawBody, c.req.header('stripe-signature'), stripeWebhookSecret)
+      if (!ok) {
+        return c.json({ error: 'Invalid Stripe webhook signature' }, 401)
+      }
+    }
+
+    let parsedJson: unknown
+    try {
+      parsedJson = JSON.parse(rawBody)
+    } catch {
+      return c.json({ error: 'Invalid JSON body' }, 400)
+    }
+
     const event = z
       .object({
         id: z.string().min(1),
@@ -105,7 +156,7 @@ export function createBillingRouter(db: CloudDb, jwtSecret: string) {
           }),
         }),
       })
-      .parse(await c.req.json())
+      .parse(parsedJson)
 
     const already = await db
       .select()

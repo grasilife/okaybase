@@ -152,11 +152,14 @@ CREATE TABLE IF NOT EXISTS sync_log (
 );
 
 CREATE TABLE IF NOT EXISTS sync_applied_mutations (
-  mutation_id TEXT PRIMARY KEY,
+  id TEXT PRIMARY KEY,
+  mutation_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
   app_id TEXT NOT NULL,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE sync_applied_mutations ADD COLUMN IF NOT EXISTS id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS sync_applied_mutations_user_mut_idx ON sync_applied_mutations (user_id, mutation_id);
 `
 
 export async function openCloudDatabase(opts?: {

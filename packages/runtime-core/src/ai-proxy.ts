@@ -10,6 +10,7 @@ import {
   type AiChatRequest,
   type AiUsage,
 } from '@okaybase/protocol'
+import { normalizeProfileId } from './sync-client.js'
 
 export interface SecretStore {
   get(key: string): Promise<string | null>
@@ -47,22 +48,45 @@ interface SpendState {
 export interface AiProxyOptions {
   rootDir: string
   secrets: SecretStore
+  profileId?: string
   cloudUrl?: string
   byokBaseUrl?: string
 }
 
 export class AiProxy {
+  private readonly rootDir: string
   private readonly secrets: SecretStore
-  private readonly spendPath: string
-  private readonly budgetPath: string
+  private profileId: string
+  private spendPath: string
+  private budgetPath: string
   private cloudUrl: string
   private byokBaseUrl: string
 
   constructor(opts: AiProxyOptions) {
+    this.rootDir = path.resolve(opts.rootDir)
     this.secrets = opts.secrets
+    this.profileId = normalizeProfileId(opts.profileId)
     this.cloudUrl = opts.cloudUrl ?? 'http://127.0.0.1:4100'
     this.byokBaseUrl = opts.byokBaseUrl ?? 'https://api.openai.com/v1'
-    const stateDir = path.join(opts.rootDir, 'state')
+    const stateDir = path.join(this.rootDir, 'profiles', this.profileId, 'state')
+    fs.mkdirSync(stateDir, { recursive: true })
+    this.spendPath = path.join(stateDir, 'spend.json')
+    this.budgetPath = path.join(stateDir, 'budget.json')
+  }
+
+  private secretKey(name: string): string {
+    return `profile:${this.profileId}:${name}`
+  }
+
+  getProfileId(): string {
+    return this.profileId
+  }
+
+  setProfile(profileId = 'guest'): void {
+    const next = normalizeProfileId(profileId)
+    if (next === this.profileId) return
+    this.profileId = next
+    const stateDir = path.join(this.rootDir, 'profiles', this.profileId, 'state')
     fs.mkdirSync(stateDir, { recursive: true })
     this.spendPath = path.join(stateDir, 'spend.json')
     this.budgetPath = path.join(stateDir, 'budget.json')
@@ -115,24 +139,28 @@ export class AiProxy {
   }
 
   async setByokKey(provider: string, apiKey: string): Promise<void> {
-    await this.secrets.set(`byok:${provider}`, apiKey)
+    await this.secrets.set(this.secretKey(`byok:${provider}`), apiKey)
   }
 
   async hasByokKey(provider = 'openai'): Promise<boolean> {
-    const val = await this.secrets.get(`byok:${provider}`)
+    const val = await this.secrets.get(this.secretKey(`byok:${provider}`))
     return Boolean(val && val.trim().length > 0)
   }
 
   async deleteByokKey(provider = 'openai'): Promise<void> {
-    await this.secrets.delete(`byok:${provider}`)
+    await this.secrets.delete(this.secretKey(`byok:${provider}`))
   }
 
   async setPlatformToken(token: string): Promise<void> {
-    await this.secrets.set('platform:token', token)
+    await this.secrets.set(this.secretKey('platform:token'), token)
   }
 
   async getPlatformToken(): Promise<string | null> {
-    return this.secrets.get('platform:token')
+    return this.secrets.get(this.secretKey('platform:token'))
+  }
+
+  async clearPlatformToken(): Promise<void> {
+    await this.secrets.delete(this.secretKey('platform:token'))
   }
 
   async chatStream(
@@ -142,7 +170,7 @@ export class AiProxy {
   ): Promise<{ text: string; usage: AiUsage; provider: 'platform' | 'byok' }> {
     const req = AiChatRequestSchema.parse(rawReq)
     const byokProvider = opts?.byokProvider ?? 'openai'
-    const byokKey = await this.secrets.get(`byok:${byokProvider}`)
+    const byokKey = await this.secrets.get(this.secretKey(`byok:${byokProvider}`))
     const useByok = req.provider === 'byok' || (req.provider !== 'platform' && Boolean(byokKey))
 
     if (useByok) {
@@ -180,7 +208,7 @@ export class AiProxy {
       )
     }
 
-    const token = await this.secrets.get('platform:token')
+    const token = await this.secrets.get(this.secretKey('platform:token'))
     if (!token) {
       throw new OkayError(
         OkayErrorCode.UNAUTHORIZED,

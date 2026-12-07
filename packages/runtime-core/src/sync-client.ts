@@ -270,6 +270,22 @@ export class LocalSyncDb {
   }
 }
 
-export function getDefaultAppSyncDir(rootDir: string, appId: string): string {
-  return path.join(rootDir, 'data', 'apps', appId, 'sync-pg')
+export function normalizeProfileId(profileId?: string): string {
+  const normalized = (profileId ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 80)
+  return normalized || 'guest'
+}
+
+export function getDefaultAppSyncDir(rootDir: string, appId: string, profileId = 'guest'): string {
+  return path.join(rootDir, 'profiles', normalizeProfileId(profileId), 'apps', appId, 'sync-pg')
+}
+
+export function getDefaultAppWorkspaceDir(
+  rootDir: string,
+  appId: string,
+  profileId = 'guest',
+): string {
+  return path.join(rootDir, 'profiles', normalizeProfileId(profileId), 'workspaces', appId)
 }

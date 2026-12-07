@@ -158,9 +158,19 @@ export const syncLog = pgTable('sync_log', {
   updatedAt: text('updated_at').notNull(),
 })
 
-export const syncAppliedMutations = pgTable('sync_applied_mutations', {
-  mutationId: text('mutation_id').primaryKey(),
-  userId: text('user_id').notNull(),
-  appId: text('app_id').notNull(),
-  appliedAt: timestamp('applied_at').notNull().defaultNow(),
-})
+export const syncAppliedMutations = pgTable(
+  'sync_applied_mutations',
+  {
+    id: text('id').primaryKey(),
+    mutationId: text('mutation_id').notNull(),
+    userId: text('user_id').notNull(),
+    appId: text('app_id').notNull(),
+    appliedAt: timestamp('applied_at').notNull().defaultNow(),
+  },
+  (table) => ({
+    userMutationIdx: uniqueIndex('sync_applied_mutations_user_mut_idx').on(
+      table.userId,
+      table.mutationId,
+    ),
+  }),
+)

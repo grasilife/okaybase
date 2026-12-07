@@ -52,9 +52,11 @@ if (!rootDir) {
 
 const cloudUrl = process.env.OKAYBASE_CLOUD_URL ?? 'http://127.0.0.1:4100'
 const inMemoryDb = process.env.OKAYBASE_IN_MEMORY_DB === '1'
+const initialProfileId = process.env.OKAYBASE_PROFILE_ID ?? 'guest'
 
 const runtime = new OkayRuntime({
   rootDir,
+  profileId: initialProfileId,
   cloudUrl,
   inMemoryDb,
   secrets: ipcSecretStore,
@@ -92,7 +94,13 @@ function makeRegistryClient(baseUrl: string): RegistryClient {
 async function handleRpc(id: string, method: string, params: Record<string, unknown>): Promise<unknown> {
   switch (method) {
     case 'ping':
-      return { ok: true, rootDir: runtime.rootDir, pid: process.pid }
+      return { ok: true, rootDir: runtime.rootDir, profileId: runtime.getProfileId(), pid: process.pid }
+
+    case 'profile.get':
+      return { profileId: runtime.getProfileId() }
+
+    case 'profile.switch':
+      return runtime.switchProfile(params.profileId ? String(params.profileId) : 'guest')
 
     case 'packages.listInstalled':
       return runtime.packages.listInstalled()
@@ -177,6 +185,10 @@ async function handleRpc(id: string, method: string, params: Record<string, unkn
 
     case 'ai.setPlatformToken':
       await runtime.ai.setPlatformToken(String(params.token))
+      return { ok: true }
+
+    case 'ai.clearPlatformToken':
+      await runtime.ai.clearPlatformToken()
       return { ok: true }
 
     case 'ai.getState':

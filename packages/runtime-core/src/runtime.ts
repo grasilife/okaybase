@@ -16,7 +16,7 @@ import { CasStore } from './cas.js'
 import { LocalMcpServer } from './mcp-bridge.js'
 import { PackageManager } from './package-manager.js'
 import { PermissionEngine, type PermissionConfirmFn } from './permissions.js'
-import { LocalSyncDb, getDefaultAppSyncDir } from './sync-client.js'
+import { LocalSyncDb, getDefaultAppSyncDir, normalizeProfileId } from './sync-client.js'
 import {
   ToolchainManager,
   type FfmpegRunOptions,
@@ -26,6 +26,7 @@ import {
 
 export interface OkayRuntimeOptions {
   rootDir: string
+  profileId?: string
   secrets?: SecretStore
   cloudUrl?: string
   byokBaseUrl?: string
@@ -99,15 +100,17 @@ export class OkayRuntime {
   private readonly syncDbs = new Map<string, LocalSyncDb>()
   private readonly confirmPermission?: PermissionConfirmFn
   private readonly inMemoryDb: boolean
+  private profileId: string
 
   constructor(opts: OkayRuntimeOptions) {
     this.rootDir = path.resolve(opts.rootDir)
     fs.mkdirSync(this.rootDir, { recursive: true })
     this.confirmPermission = opts.confirmPermission
     this.inMemoryDb = opts.inMemoryDb ?? false
+    this.profileId = normalizeProfileId(opts.profileId)
 
     this.cas = new CasStore(this.rootDir)
-    this.permissions = new PermissionEngine(this.rootDir)
+    this.permissions = new PermissionEngine(this.rootDir, this.profileId)
     this.audit = new AuditLogger(this.rootDir)
     this.packages = new PackageManager(this.rootDir, this.cas)
     this.toolchains = new ToolchainManager({
@@ -116,6 +119,7 @@ export class OkayRuntime {
     })
     this.ai = new AiProxy({
       rootDir: this.rootDir,
+      profileId: this.profileId,
       secrets: opts.secrets ?? new MemorySecretStore(),
       cloudUrl: opts.cloudUrl,
       byokBaseUrl: opts.byokBaseUrl,
@@ -123,14 +127,34 @@ export class OkayRuntime {
     this.mcp = new LocalMcpServer()
   }
 
+  getProfileId(): string {
+    return this.profileId
+  }
+
+  async switchProfile(nextProfileId = 'guest'): Promise<{ profileId: string; changed: boolean }> {
+    const next = normalizeProfileId(nextProfileId)
+    if (next === this.profileId) {
+      return { profileId: this.profileId, changed: false }
+    }
+    for (const db of this.syncDbs.values()) {
+      await db.close()
+    }
+    this.syncDbs.clear()
+    this.profileId = next
+    this.permissions.setProfile(next)
+    this.ai.setProfile(next)
+    return { profileId: this.profileId, changed: true }
+  }
+
   getSyncDb(appId: string): LocalSyncDb {
-    let db = this.syncDbs.get(appId)
+    const key = `${this.profileId}::${appId}`
+    let db = this.syncDbs.get(key)
     if (!db) {
       db = new LocalSyncDb({
         appId,
-        dataDir: this.inMemoryDb ? 'memory://' : getDefaultAppSyncDir(this.rootDir, appId),
+        dataDir: this.inMemoryDb ? 'memory://' : getDefaultAppSyncDir(this.rootDir, appId, this.profileId),
       })
-      this.syncDbs.set(appId, db)
+      this.syncDbs.set(key, db)
     }
     return db
   }

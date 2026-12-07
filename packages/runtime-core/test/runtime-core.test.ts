@@ -256,4 +256,43 @@ describe('@okaybase/runtime-core', () => {
 
     await runtime.close()
   })
+
+  it('isolates LocalSyncDb, permissions, workspaces, and BYOK secrets across Chrome-style user profiles', async () => {
+    const root = makeTempDir()
+    const wsAlice = makeTempDir('okaybase-ws-alice-')
+    const runtime = new OkayRuntime({ rootDir: root, profileId: 'usr_alice', inMemoryDb: false })
+
+    await runtime.ai.setPlatformToken('tok-alice')
+    await runtime.ai.setByokKey('openai', 'sk-alice')
+    runtime.permissions.grantPermission('demo-app', 'fs:workspace')
+    runtime.permissions.grantWorkspace('demo-app', wsAlice)
+    await runtime.getSyncDb('demo-app').upsert('notes', 'n1', { text: 'Alice private note' })
+
+    expect(await runtime.ai.getPlatformToken()).toBe('tok-alice')
+    expect(await runtime.ai.hasByokKey('openai')).toBe(true)
+
+    // Switch to User B (Chrome-style profile separation)
+    const switchToBob = await runtime.switchProfile('usr_bob')
+    expect(switchToBob).toEqual({ profileId: 'usr_bob', changed: true })
+    expect(await runtime.ai.getPlatformToken()).toBeNull()
+    expect(await runtime.ai.hasByokKey('openai')).toBe(false)
+    expect(runtime.permissions.listGrants('demo-app')).toEqual({ permissions: [], workspaces: [] })
+    expect(await runtime.getSyncDb('demo-app').get('notes', 'n1')).toBeNull()
+    expect(await runtime.getSyncDb('demo-app').getPendingMutations()).toHaveLength(0)
+
+    await runtime.ai.setPlatformToken('tok-bob')
+    await runtime.getSyncDb('demo-app').upsert('notes', 'n1', { text: 'Bob private note' })
+
+    // Switch back to User A and verify intact persistence
+    const switchToAlice = await runtime.switchProfile('usr_alice')
+    expect(switchToAlice).toEqual({ profileId: 'usr_alice', changed: true })
+    expect(await runtime.ai.getPlatformToken()).toBe('tok-alice')
+    expect(await runtime.ai.hasByokKey('openai')).toBe(true)
+    expect(runtime.permissions.listGrants('demo-app').permissions).toContain('fs:workspace')
+    expect((await runtime.getSyncDb('demo-app').get('notes', 'n1'))?.data).toEqual({
+      text: 'Alice private note',
+    })
+
+    await runtime.close()
+  })
 })

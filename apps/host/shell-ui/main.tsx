@@ -116,9 +116,10 @@ interface ShellBridge {
   onInstallProgress: (cb: (ev: { appId: string; phase: string; percent: number; message: string }) => void) => () => void
   onDeepLink: (cb: (data: { appId: string }) => void) => () => void
   pickDirectory: () => Promise<string | null>
-  getConfig: () => Promise<{ rootDir: string; cloudUrl: string; user?: { id: string; email: string } }>
+  getConfig: () => Promise<{ rootDir: string; cloudUrl: string; profileId?: string; user?: { id: string; email: string; name?: string } }>
   getBalance: () => Promise<{ balance: number; reserved: number; available: number } | null>
-  setAuthSession: (data: { token: string; user: { id: string; email: string; name?: string } }) => Promise<void>
+  setAuthSession: (data: { token: string; user: { id: string; email: string; name?: string } }) => Promise<{ ok: boolean; profileId?: string }>
+  signOut: () => Promise<{ ok: boolean; profileId: string }>
 }
 
 declare global {
@@ -199,6 +200,7 @@ function AppStoreShell() {
   const [loadingCatalog, setLoadingCatalog] = useState(true)
   const [installProgress, setInstallProgress] = useState<Record<string, { percent: number; message: string }>>({})
   const [cloudUrl, setCloudUrl] = useState('http://127.0.0.1:4100')
+  const [profileId, setProfileId] = useState('guest')
   const [authToken, setAuthToken] = useState<string | null>(null)
   const [authUser, setAuthUser] = useState<{ id: string; email: string; name?: string } | null>(null)
   const [balance, setBalance] = useState<{ balance: number; available: number } | null>(null)
@@ -257,7 +259,8 @@ function AppStoreShell() {
       window.okayHostShell.getBalance(),
     ])
     setCloudUrl(cfg.cloudUrl)
-    if (cfg.user) setAuthUser(cfg.user)
+    setProfileId(cfg.profileId ?? 'guest')
+    setAuthUser(cfg.user ?? null)
     setInstalled(appsList)
     setNativeApps(nativeMap)
     setStorageStats(stats)
@@ -310,27 +313,36 @@ function AppStoreShell() {
         })
         .catch(() => setLoadingCatalog(false))
 
-      try {
-        const resp = await fetch(`${cfg.cloudUrl}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            email: 'dev@okaybase.ai',
-            password: 'password123',
-            deviceId: 'desktop-host',
-          }),
-        })
-        if (resp.ok) {
-          const json = (await resp.json()) as {
-            accessToken: string
-            user: { id: string; email: string; name?: string }
+      if (!cfg.user) {
+        try {
+          const resp = await fetch(`${cfg.cloudUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              email: 'dev@okaybase.ai',
+              password: 'password123',
+              deviceId: 'desktop-host',
+            }),
+          })
+          if (resp.ok) {
+            const json = (await resp.json()) as {
+              accessToken: string
+              user: { id: string; email: string; name?: string }
+            }
+            setAuthToken(json.accessToken)
+            const sessRes = await window.okayHostShell.setAuthSession({
+              token: json.accessToken,
+              user: json.user,
+            })
+            if (sessRes?.profileId) setProfileId(sessRes.profileId)
+            setAuthUser(json.user)
           }
-          setAuthToken(json.accessToken)
-          await window.okayHostShell.setAuthSession({ token: json.accessToken, user: json.user })
-          setAuthUser(json.user)
+        } catch {
+          // Offline mode continues cleanly
         }
-      } catch {
-        // Offline mode continues cleanly
+      } else {
+        setAuthUser(cfg.user)
+        setProfileId(cfg.profileId ?? 'guest')
       }
       await refreshAll()
     })()
@@ -690,7 +702,11 @@ function AppStoreShell() {
       user: { id: string; email: string; name?: string }
     }
     setAuthToken(json.accessToken)
-    await window.okayHostShell.setAuthSession({ token: json.accessToken, user: json.user })
+    const sessRes = await window.okayHostShell.setAuthSession({
+      token: json.accessToken,
+      user: json.user,
+    })
+    if (sessRes?.profileId) setProfileId(sessRes.profileId)
     setAuthUser(json.user)
     showToast(`已登录 ${json.user.email}`)
     await refreshAll()
@@ -1271,10 +1287,31 @@ function AppStoreShell() {
                             ? `${authUser.email} · ${balance ? `${balance.available} 积分可用` : '云端已连接'}`
                             : '登录账号以发表评价、提交软件并同步数据'}
                         </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', marginTop: 4 }}>
+                          本地隔离空间：{profileId}（切号自动隔离本地库、密钥与沙盒分区）
+                        </div>
                       </div>
-                      <button className="store-pill solid" onClick={() => setShowSubmit(true)}>
-                        提交或上架应用
-                      </button>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                        {authUser && (
+                          <button
+                            className="store-pill subtle"
+                            onClick={async () => {
+                              const res = await window.okayHostShell.signOut()
+                              setAuthToken(null)
+                              setAuthUser(null)
+                              setBalance(null)
+                              setProfileId(res.profileId)
+                              showToast('已退出登录并切换回独立访客空间')
+                              await refreshAll()
+                            }}
+                          >
+                            退出登录
+                          </button>
+                        )}
+                        <button className="store-pill solid" onClick={() => setShowSubmit(true)}>
+                          提交或上架应用
+                        </button>
+                      </div>
                     </div>
                   </div>
 

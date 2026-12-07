@@ -8,6 +8,8 @@ import {
   type Permission,
 } from '@okaybase/protocol'
 
+import { normalizeProfileId } from './sync-client.js'
+
 export interface AppPermissionState {
   permissions: Permission[]
   workspaces: string[]
@@ -25,11 +27,29 @@ interface PersistedPermissions {
 }
 
 export class PermissionEngine {
-  private readonly filePath: string
+  private readonly rootDir: string
+  private profileId: string
+  private filePath: string
   private state: PersistedPermissions
 
-  constructor(rootDir: string) {
-    const stateDir = path.join(rootDir, 'state')
+  constructor(rootDir: string, profileId = 'guest') {
+    this.rootDir = path.resolve(rootDir)
+    this.profileId = normalizeProfileId(profileId)
+    const stateDir = path.join(this.rootDir, 'profiles', this.profileId, 'state')
+    fs.mkdirSync(stateDir, { recursive: true })
+    this.filePath = path.join(stateDir, 'permissions.json')
+    this.state = this.load()
+  }
+
+  getProfileId(): string {
+    return this.profileId
+  }
+
+  setProfile(profileId = 'guest'): void {
+    const next = normalizeProfileId(profileId)
+    if (next === this.profileId) return
+    this.profileId = next
+    const stateDir = path.join(this.rootDir, 'profiles', this.profileId, 'state')
     fs.mkdirSync(stateDir, { recursive: true })
     this.filePath = path.join(stateDir, 'permissions.json')
     this.state = this.load()

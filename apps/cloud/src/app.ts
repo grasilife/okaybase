@@ -31,6 +31,8 @@ export interface CloudAppConfig {
   }
   openaiApiKey?: string
   openaiBaseUrl?: string
+  stripeWebhookSecret?: string
+  allowManualTopup?: boolean
 }
 
 export interface CloudAppInstance {
@@ -121,7 +123,13 @@ export async function createCloudApp(config: CloudAppConfig = {}): Promise<Cloud
       openaiBaseUrl: config.openaiBaseUrl ?? process.env.OPENAI_BASE_URL,
     }),
   )
-  app.route('/', createBillingRouter(dbHandle.db, jwtSecret))
+  app.route(
+    '/',
+    createBillingRouter(dbHandle.db, jwtSecret, {
+      stripeWebhookSecret: config.stripeWebhookSecret,
+      allowManualTopup: config.allowManualTopup,
+    }),
+  )
   app.route('/', createSyncRouter(dbHandle.db, jwtSecret))
   app.route('/', createRuntimesRouter(signingKeys))
 

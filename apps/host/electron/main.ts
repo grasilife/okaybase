@@ -160,6 +160,47 @@ function secretDelete(key: string): void {
   writeSecretMap(map)
 }
 
+function normalizeProfileId(raw?: string): string {
+  const normalized = (raw ?? '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 80)
+  return normalized || 'guest'
+}
+
+interface ActiveProfileState {
+  profileId: string
+  user: { id: string; email: string; name?: string } | null
+}
+
+const activeProfilePath = path.join(rootDir, 'state', 'active-profile.json')
+
+function loadActiveProfileState(): ActiveProfileState {
+  if (isSmoke || !fs.existsSync(activeProfilePath)) {
+    return { profileId: 'guest', user: null }
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(activeProfilePath, 'utf8')) as Partial<ActiveProfileState>
+    const profileId = normalizeProfileId(parsed.profileId)
+    return {
+      profileId,
+      user: parsed.user && parsed.user.id && parsed.user.email ? parsed.user : null,
+    }
+  } catch {
+    return { profileId: 'guest', user: null }
+  }
+}
+
+function saveActiveProfileState(state: ActiveProfileState): void {
+  if (isSmoke) return
+  fs.mkdirSync(path.dirname(activeProfilePath), { recursive: true })
+  const tmp = `${activeProfilePath}.tmp-${randomUUID()}`
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8')
+  fs.renameSync(tmp, activeProfilePath)
+}
+
+const initialProfileState = loadActiveProfileState()
+
 let worker: UtilityProcess | null = null
 let workerReadyPromise: Promise<void> | null = null
 const pendingWorkerCalls = new Map<
@@ -173,7 +214,12 @@ const pendingWorkerCalls = new Map<
 const webContentsToAppId = new Map<number, string>()
 const appWindows = new Map<string, BrowserWindow>()
 let shellWindow: BrowserWindow | null = null
-let currentAuthUser: { id: string; email: string; name?: string } | null = null
+let currentProfileId: string = initialProfileState.profileId
+let currentAuthUser: { id: string; email: string; name?: string } | null = initialProfileState.user
+
+function getActivePlatformToken(): string | null {
+  return secretGet(`profile:${currentProfileId}:platform:token`)
+}
 
 function startRuntimeWorker(): Promise<void> {
   if (workerReadyPromise) return workerReadyPromise
@@ -191,6 +237,7 @@ function startRuntimeWorker(): Promise<void> {
         ].join(':'),
         OKAYBASE_ROOT_DIR: rootDir,
         OKAYBASE_CLOUD_URL: cloudUrl,
+        OKAYBASE_PROFILE_ID: currentProfileId,
         ...(isSmoke ? { OKAYBASE_IN_MEMORY_DB: '1' } : {}),
       },
     })
@@ -386,7 +433,7 @@ async function launchIsolatedAppWindow(appId: string, showWindow = true): Promis
       workspaces: string[]
     }
     if (pkg.manifest.permissions?.includes('fs:workspace') && grants.workspaces.length === 0) {
-      const defaultWs = path.join(rootDir, 'workspaces', appId)
+      const defaultWs = path.join(rootDir, 'profiles', currentProfileId, 'workspaces', appId)
       fs.mkdirSync(defaultWs, { recursive: true })
       await callWorker('permissions.grantWorkspace', { appId, dirPath: defaultWs })
     }
@@ -408,7 +455,7 @@ async function launchIsolatedAppWindow(appId: string, showWindow = true): Promis
 
   const appSession = isSmoke
     ? session.defaultSession
-    : session.fromPartition(`persist:app-${appId}`)
+    : session.fromPartition(`persist:profile-${currentProfileId}-app-${appId}`)
   appSession.protocol.handle('okayapp', (req) => {
     const url = new URL(req.url)
     const reqAppId = url.hostname
@@ -635,10 +682,11 @@ function registerIpc(): void {
     rootDir,
     cloudUrl,
     user: currentAuthUser,
+    profileId: currentProfileId,
   }))
 
   ipcMain.handle('host:getBalance', async () => {
-    const token = secretGet('platform:token')
+    const token = getActivePlatformToken()
     if (!token) return null
     try {
       const res = await fetch(`${cloudUrl}/api/billing/balance`, {
@@ -657,11 +705,32 @@ function registerIpc(): void {
       _ev,
       data: { token: string; user: { id: string; email: string; name?: string } },
     ) => {
+      const nextProfileId = normalizeProfileId(data.user.id)
+      if (nextProfileId !== currentProfileId) {
+        for (const win of appWindows.values()) {
+          if (!win.isDestroyed()) win.close()
+        }
+        currentProfileId = nextProfileId
+        await callWorker('profile.switch', { profileId: nextProfileId })
+      }
       currentAuthUser = data.user
+      saveActiveProfileState({ profileId: currentProfileId, user: currentAuthUser })
       await callWorker('ai.setPlatformToken', { token: data.token })
-      return { ok: true }
+      return { ok: true, profileId: currentProfileId }
     },
   )
+
+  ipcMain.handle('host:signOut', async () => {
+    for (const win of appWindows.values()) {
+      if (!win.isDestroyed()) win.close()
+    }
+    await callWorker('ai.clearPlatformToken')
+    currentAuthUser = null
+    currentProfileId = 'guest'
+    saveActiveProfileState({ profileId: currentProfileId, user: null })
+    await callWorker('profile.switch', { profileId: 'guest' })
+    return { ok: true, profileId: currentProfileId }
+  })
 
   ipcMain.handle(
     'app:invokeLocalFn',
@@ -712,12 +781,16 @@ function registerIpc(): void {
     },
   )
 
-  ipcMain.handle('app:getAuthState', async () => ({
-    signedIn: Boolean(secretGet('platform:token')),
-    user: currentAuthUser ?? undefined,
-    cloudUrl,
-    token: secretGet('platform:token'),
-  }))
+  ipcMain.handle('app:getAuthState', async () => {
+    const token = getActivePlatformToken()
+    return {
+      signedIn: Boolean(token),
+      user: currentAuthUser ?? undefined,
+      profileId: currentProfileId,
+      cloudUrl,
+      token,
+    }
+  })
 
   ipcMain.handle('app:pickWorkspace', async (ev) => {
     const appId = webContentsToAppId.get(ev.sender.id)
@@ -746,7 +819,7 @@ function registerIpc(): void {
     const srcPath = res.filePaths[0]
     let grants = (await callWorker('permissions.list', { appId })) as { workspaces: string[] }
     if (grants.workspaces.length === 0) {
-      const defaultWs = path.join(rootDir, 'workspaces', appId)
+      const defaultWs = path.join(rootDir, 'profiles', currentProfileId, 'workspaces', appId)
       fs.mkdirSync(defaultWs, { recursive: true })
       await callWorker('permissions.grantWorkspace', { appId, dirPath: defaultWs })
       grants = { workspaces: [defaultWs] }

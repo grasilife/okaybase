@@ -30,4 +30,5 @@ contextBridge.exposeInMainWorld('okayHostShell', {
   getBalance: () => ipcRenderer.invoke('host:getBalance'),
   setAuthSession: (data: { token: string; user: { id: string; email: string; name?: string } }) =>
     ipcRenderer.invoke('host:setAuthSession', data),
+  signOut: () => ipcRenderer.invoke('host:signOut'),
 })

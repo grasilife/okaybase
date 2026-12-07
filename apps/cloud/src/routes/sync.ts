@@ -58,11 +58,17 @@ export function createSyncRouter(db: CloudDb, jwtSecret: string) {
       const seen = await db
         .select()
         .from(syncAppliedMutations)
-        .where(eq(syncAppliedMutations.mutationId, mut.mutationId))
+        .where(
+          and(
+            eq(syncAppliedMutations.userId, auth.userId),
+            eq(syncAppliedMutations.mutationId, mut.mutationId),
+          ),
+        )
         .limit(1)
       if (seen[0]) continue
 
       await db.insert(syncAppliedMutations).values({
+        id: `${auth.userId}:${mut.mutationId}`,
         mutationId: mut.mutationId,
         userId: auth.userId,
         appId,
