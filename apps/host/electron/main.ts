@@ -788,7 +788,7 @@ function registerIpc(): void {
 async function createShellWindow(): Promise<void> {
   shellWindow = new BrowserWindow({
     width: 1180,
-    height: 780,
+    height: 724,
     minWidth: 940,
     minHeight: 620,
     title: 'App Store',
@@ -796,7 +796,7 @@ async function createShellWindow(): Promise<void> {
     ...(process.platform === 'darwin'
       ? {
           titleBarStyle: 'hiddenInset' as const,
-          trafficLightPosition: { x: 16, y: 18 },
+          trafficLightPosition: { x: 20, y: 20 },
         }
       : {}),
     webPreferences: {
@@ -906,20 +906,55 @@ async function runScreenshotCapture(outDir: string): Promise<void> {
       await shellWindow.webContents.executeJavaScript(`
         new Promise((resolve) => {
           const tick = () => {
-            if (document.querySelector('[data-testid="app-row-claude-desktop"]')) resolve(true);
-            else setTimeout(tick, 120);
+            if (document.querySelector('[data-testid="nav-discover"]') && document.querySelector('.hero-stage')) resolve(true);
+            else setTimeout(tick, 100);
           };
           tick();
           setTimeout(() => resolve(false), 5000);
         })
       `).catch(() => {})
-      await wait(300)
-      await saveShot(shellWindow, '01-store-discover.png')
+      await wait(350)
+      await saveShot(shellWindow, 'okay-explore.png')
+
       await shellWindow.webContents.executeJavaScript(
-        `document.querySelector('[data-testid="app-row-claude-desktop"]')?.click()`,
+        `document.querySelector('[data-testid="nav-develop"]')?.click()`,
       )
-      await wait(700)
-      await saveShot(shellWindow, '02-store-detail-claude.png')
+      await wait(450)
+      await saveShot(shellWindow, 'okay-develop.png')
+
+      await shellWindow.webContents.executeJavaScript(
+        `document.querySelector('[data-testid="nav-categories"]')?.click()`,
+      )
+      await wait(450)
+      await saveShot(shellWindow, 'okay-categories.png')
+
+      await shellWindow.webContents.executeJavaScript(
+        `document.querySelector('[data-testid="nav-updates"]')?.click()`,
+      )
+      await wait(450)
+      await saveShot(shellWindow, 'okay-updates.png')
+
+      await shellWindow.webContents.executeJavaScript(
+        `document.querySelector('[data-testid="nav-discover"]')?.click()`,
+      )
+      await wait(250)
+      await shellWindow.webContents.executeJavaScript(
+        `document.querySelector('[data-testid="app-card-claude-desktop"], [data-testid="award-claude-desktop"], [data-testid="app-row-claude-desktop"]')?.click()`,
+      )
+      await wait(550)
+      await saveShot(shellWindow, 'okay-detail.png')
+      await shellWindow.webContents.executeJavaScript(`
+        (() => {
+          const el = document.querySelector('.main-canvas');
+          if (el) el.scrollTop = el.scrollHeight - el.clientHeight;
+        })()
+      `)
+      await wait(450)
+      await saveShot(shellWindow, 'okay-detail-scrolled.png')
+    }
+
+    if (process.env.OKAYBASE_COMPARE_ONLY === '1') {
+      return
     }
 
     const webUrl = process.env.OKAYBASE_WEB_URL
